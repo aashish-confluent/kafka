@@ -132,6 +132,17 @@ public class ServerConfigs {
         "requests, responses and on-disk state such as producer snapshots. Raise it if a legitimate message " +
         "(for example a producer snapshot with more producer IDs) exceeds the limit.";
 
+    public static final String MESSAGE_MAX_UNKNOWN_TAGGED_FIELD_SIZE_CONFIG = "message.max.unknown.tagged.field.size";
+    public static final int MESSAGE_MAX_UNKNOWN_TAGGED_FIELD_SIZE_DEFAULT = MessageUtil.MAX_UNKNOWN_TAGGED_FIELD_SIZE;
+    public static final String MESSAGE_MAX_UNKNOWN_TAGGED_FIELD_SIZE_DOC = "The maximum size in bytes of a tagged field that is not " +
+        "known to this process in a request. Requests with a larger unknown tagged field are rejected.";
+
+    public static final String MESSAGE_MAX_UNKNOWN_TAGGED_FIELDS_CONFIG = "message.max.unknown.tagged.fields";
+    public static final int MESSAGE_MAX_UNKNOWN_TAGGED_FIELDS_DEFAULT = MessageUtil.MAX_UNKNOWN_TAGGED_FIELDS;
+    public static final String MESSAGE_MAX_UNKNOWN_TAGGED_FIELDS_DOC = "The maximum number of tagged fields that are not known to " +
+        "this process in a request header, and separately in a request body. Requests with more unknown tagged fields " +
+        "are rejected.";
+
     /************* Authorizer Configuration ***********/
     public static final String AUTHORIZER_CLASS_NAME_CONFIG = "authorizer.class.name";
     public static final String AUTHORIZER_CLASS_NAME_DEFAULT = "";
@@ -176,5 +187,7 @@ public class ServerConfigs {
             .defineInternal(UNSTABLE_API_VERSIONS_ENABLE_CONFIG, BOOLEAN, false, HIGH)
             // This indicates whether unreleased MetadataVersions should be enabled on this node.
             .defineInternal(UNSTABLE_FEATURE_VERSIONS_ENABLE_CONFIG, BOOLEAN, false, HIGH)
-            .defineInternal(MESSAGE_MAX_ARRAY_LENGTH_CONFIG, INT, MESSAGE_MAX_ARRAY_LENGTH_DEFAULT, atLeast(1), LOW, MESSAGE_MAX_ARRAY_LENGTH_DOC);
+            .defineInternal(MESSAGE_MAX_ARRAY_LENGTH_CONFIG, INT, MESSAGE_MAX_ARRAY_LENGTH_DEFAULT, atLeast(1), LOW, MESSAGE_MAX_ARRAY_LENGTH_DOC)
+            .defineInternal(MESSAGE_MAX_UNKNOWN_TAGGED_FIELD_SIZE_CONFIG, INT, MESSAGE_MAX_UNKNOWN_TAGGED_FIELD_SIZE_DEFAULT, atLeast(0), LOW, MESSAGE_MAX_UNKNOWN_TAGGED_FIELD_SIZE_DOC)
+            .defineInternal(MESSAGE_MAX_UNKNOWN_TAGGED_FIELDS_CONFIG, INT, MESSAGE_MAX_UNKNOWN_TAGGED_FIELDS_DEFAULT, atLeast(0), LOW, MESSAGE_MAX_UNKNOWN_TAGGED_FIELDS_DOC);
 }

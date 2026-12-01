@@ -44,6 +44,14 @@ public final class MessageUtil {
 
     public static final int MAX_TAGGED_FIELD_COUNT = 10_000;
 
+    public static final int MAX_UNKNOWN_TAGGED_FIELD_SIZE = 1024;
+
+    private static volatile int maxUnknownTaggedFieldSize = MAX_UNKNOWN_TAGGED_FIELD_SIZE;
+
+    public static final int MAX_UNKNOWN_TAGGED_FIELDS = 10_000;
+
+    private static volatile int maxUnknownTaggedFields = MAX_UNKNOWN_TAGGED_FIELDS;
+
     public static int maxArrayLength() {
         return maxArrayLength;
     }
@@ -53,6 +61,28 @@ public final class MessageUtil {
             throw new IllegalArgumentException("maxArrayLength must be at least 1, but was " + newMaxArrayLength);
         }
         maxArrayLength = newMaxArrayLength;
+    }
+
+    public static int maxUnknownTaggedFieldSize() {
+        return maxUnknownTaggedFieldSize;
+    }
+
+    public static void setMaxUnknownTaggedFieldSize(int newMaxUnknownTaggedFieldSize) {
+        if (newMaxUnknownTaggedFieldSize < 0) {
+            throw new IllegalArgumentException("maxUnknownTaggedFieldSize must be at least 0, but was " + newMaxUnknownTaggedFieldSize);
+        }
+        maxUnknownTaggedFieldSize = newMaxUnknownTaggedFieldSize;
+    }
+
+    public static int maxUnknownTaggedFields() {
+        return maxUnknownTaggedFields;
+    }
+
+    public static void setMaxUnknownTaggedFields(int newMaxUnknownTaggedFields) {
+        if (newMaxUnknownTaggedFields < 0) {
+            throw new IllegalArgumentException("maxUnknownTaggedFields must be at least 0, but was " + newMaxUnknownTaggedFields);
+        }
+        maxUnknownTaggedFields = newMaxUnknownTaggedFields;
     }
 
     /**

@@ -279,6 +279,8 @@ class SharedServer(
         }
         sharedServerConfig.dynamicConfig.initialize(clientTelemetryExporterPluginOpt = None)
         MessageUtil.setMaxArrayLength(sharedServerConfig.messageMaxArrayLength)
+        MessageUtil.setMaxUnknownTaggedFieldSize(sharedServerConfig.messageMaxUnknownTaggedFieldSize)
+        MessageUtil.setMaxUnknownTaggedFields(sharedServerConfig.messageMaxUnknownTaggedFields)
 
         if (sharedServerConfig.processRoles.contains(ProcessRole.BrokerRole)) {
           brokerMetrics = new BrokerServerMetrics(metrics)

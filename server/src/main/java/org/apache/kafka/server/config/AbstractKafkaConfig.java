@@ -1005,6 +1005,14 @@ public abstract class AbstractKafkaConfig extends AbstractConfig {
         return getInt(ServerConfigs.MESSAGE_MAX_ARRAY_LENGTH_CONFIG);
     }
 
+    public int messageMaxUnknownTaggedFieldSize() {
+        return getInt(ServerConfigs.MESSAGE_MAX_UNKNOWN_TAGGED_FIELD_SIZE_CONFIG);
+    }
+
+    public int messageMaxUnknownTaggedFields() {
+        return getInt(ServerConfigs.MESSAGE_MAX_UNKNOWN_TAGGED_FIELDS_CONFIG);
+    }
+
     public int fetchMaxBytes() {
         return getInt(ServerConfigs.FETCH_MAX_BYTES_CONFIG);
     }

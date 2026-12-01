@@ -19,6 +19,7 @@ package org.apache.kafka.common.requests;
 import org.apache.kafka.common.errors.InvalidRequestException;
 import org.apache.kafka.common.errors.UnsupportedVersionException;
 import org.apache.kafka.common.message.CreateTopicsResponseData;
+import org.apache.kafka.common.message.MetadataRequestData;
 import org.apache.kafka.common.message.ProduceRequestData;
 import org.apache.kafka.common.message.SaslAuthenticateRequestData;
 import org.apache.kafka.common.network.ClientInformation;
@@ -28,7 +29,9 @@ import org.apache.kafka.common.protocol.ApiKeys;
 import org.apache.kafka.common.protocol.ApiMessage;
 import org.apache.kafka.common.protocol.ByteBufferAccessor;
 import org.apache.kafka.common.protocol.Errors;
+import org.apache.kafka.common.protocol.MessageUtil;
 import org.apache.kafka.common.protocol.ObjectSerializationCache;
+import org.apache.kafka.common.protocol.types.RawTaggedField;
 import org.apache.kafka.common.security.auth.KafkaPrincipal;
 import org.apache.kafka.common.security.auth.SecurityProtocol;
 
@@ -313,4 +316,52 @@ public class RequestContextTest {
         assertEquals("Error reading byte array of 2147483647 byte(s): only 0 byte(s) available", msg);
     }
 
+    @Test
+    public void testUnknownTaggedFieldsAreLimitedPerRequest() throws UnknownHostException {
+        RequestContext context = metadataRequestContext();
+        MessageUtil.setMaxUnknownTaggedFields(2);
+        try {
+            MetadataRequest request = (MetadataRequest) context.parseRequest(metadataRequestWithUnknownTaggedFields(2, 1)).request;
+            assertEquals(2, request.data().topics().size());
+
+            InvalidRequestException e = assertThrows(InvalidRequestException.class,
+                () -> context.parseRequest(metadataRequestWithUnknownTaggedFields(3, 1)));
+            assertEquals("Tried to read more than the maximum allowed count of 2 unknown tagged fields.", e.getCause().getMessage());
+        } finally {
+            MessageUtil.setMaxUnknownTaggedFields(MessageUtil.MAX_UNKNOWN_TAGGED_FIELDS);
+        }
+    }
+
+    @Test
+    public void testUnknownTaggedFieldSizeIsLimited() throws UnknownHostException {
+        RequestContext context = metadataRequestContext();
+        MessageUtil.setMaxUnknownTaggedFieldSize(4);
+        try {
+            MetadataRequest request = (MetadataRequest) context.parseRequest(metadataRequestWithUnknownTaggedFields(1, 4)).request;
+            assertEquals(1, request.data().topics().size());
+
+            InvalidRequestException e = assertThrows(InvalidRequestException.class,
+                () -> context.parseRequest(metadataRequestWithUnknownTaggedFields(1, 5)));
+            assertEquals("Tried to read an unknown tagged field of 5 bytes, which exceeds the maximum allowed size of 4 bytes.",
+                e.getCause().getMessage());
+        } finally {
+            MessageUtil.setMaxUnknownTaggedFieldSize(MessageUtil.MAX_UNKNOWN_TAGGED_FIELD_SIZE);
+        }
+    }
+
+    private static RequestContext metadataRequestContext() throws UnknownHostException {
+        RequestHeader header = new RequestHeader(ApiKeys.METADATA, ApiKeys.METADATA.latestVersion(), "client", 1);
+        return new RequestContext(header, "0", InetAddress.getLocalHost(), KafkaPrincipal.ANONYMOUS,
+            new ListenerName("ssl"), SecurityProtocol.SASL_SSL, ClientInformation.EMPTY, false);
+    }
+
+    private static ByteBuffer metadataRequestWithUnknownTaggedFields(int numTopics, int fieldSize) {
+        MetadataRequestData data = new MetadataRequestData();
+        for (int i = 0; i < numTopics; i++) {
+            MetadataRequestData.MetadataRequestTopic topic = new MetadataRequestData.MetadataRequestTopic().setName("topic-" + i);
+            topic.unknownTaggedFields().add(new RawTaggedField(100, new byte[fieldSize]));
+            data.topics().add(topic);
+        }
+        return MessageUtil.toByteBufferAccessor(data, ApiKeys.METADATA.latestVersion()).buffer();
+    }
 }

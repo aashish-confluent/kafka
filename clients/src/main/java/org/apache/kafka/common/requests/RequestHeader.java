@@ -23,6 +23,7 @@ import org.apache.kafka.common.message.RequestHeaderData;
 import org.apache.kafka.common.protocol.ApiKeys;
 import org.apache.kafka.common.protocol.ByteBufferAccessor;
 import org.apache.kafka.common.protocol.ObjectSerializationCache;
+import org.apache.kafka.common.protocol.RequestByteBufferAccessor;
 
 import java.nio.ByteBuffer;
 import java.util.Objects;
@@ -167,7 +168,7 @@ public class RequestHeader implements AbstractRequestResponse {
             // If the api version is unsupported, the header is parsed with header version 1
             short headerVersion = apiKey.isVersionSupported(apiVersion) ? apiKey.requestHeaderVersion(apiVersion) : (short) 1;
             buffer.position(bufferStartPositionForHeader);
-            final RequestHeaderData headerData = new RequestHeaderData(new ByteBufferAccessor(buffer), headerVersion);
+            final RequestHeaderData headerData = new RequestHeaderData(new RequestByteBufferAccessor(buffer), headerVersion);
             // Due to a quirk in the protocol, client ID is marked as nullable.
             // However, we treat a null client ID as equivalent to an empty client ID.
             if (headerData.clientId() == null) {

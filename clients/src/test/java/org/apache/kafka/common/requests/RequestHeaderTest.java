@@ -21,7 +21,9 @@ import org.apache.kafka.common.errors.InvalidRequestException;
 import org.apache.kafka.common.message.RequestHeaderData;
 import org.apache.kafka.common.protocol.ApiKeys;
 import org.apache.kafka.common.protocol.ByteBufferAccessor;
+import org.apache.kafka.common.protocol.MessageUtil;
 import org.apache.kafka.common.protocol.ObjectSerializationCache;
+import org.apache.kafka.common.protocol.types.RawTaggedField;
 import org.apache.kafka.common.utils.internals.ByteUtils;
 
 import org.junit.jupiter.api.Test;
@@ -279,5 +281,21 @@ public class RequestHeaderTest {
         // verify that size(ObjectSerializationCache) is only called once, i.e. during assertEquals call. This validates
         // that size() method does not calculate the size instead it uses the cached value
         verify(parsed).size(any(ObjectSerializationCache.class));
+    }
+
+    @Test
+    public void testUnknownTaggedFieldSizeIsLimited() {
+        RequestHeader header = new RequestHeader(ApiKeys.CREATE_DELEGATION_TOKEN, (short) 2, "", 10);
+        header.data().unknownTaggedFields().add(new RawTaggedField(100, new byte[5]));
+        ByteBuffer buffer = RequestTestUtils.serializeRequestHeader(header);
+
+        MessageUtil.setMaxUnknownTaggedFieldSize(4);
+        try {
+            InvalidRequestException e = assertThrows(InvalidRequestException.class, () -> RequestHeader.parse(buffer));
+            assertEquals("Tried to read an unknown tagged field of 5 bytes, which exceeds the maximum allowed size of 4 bytes.",
+                e.getCause().getMessage());
+        } finally {
+            MessageUtil.setMaxUnknownTaggedFieldSize(MessageUtil.MAX_UNKNOWN_TAGGED_FIELD_SIZE);
+        }
     }
 }
