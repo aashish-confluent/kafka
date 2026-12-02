@@ -538,6 +538,18 @@ public abstract class AbstractKafkaConfig extends AbstractConfig {
         return getInt(SocketServerConfigs.SOCKET_REQUEST_MAX_BYTES_CONFIG);
     }
 
+    public int boundedRequestMaxBytes() {
+        return getInt(SocketServerConfigs.BOUNDED_REQUEST_MAX_BYTES_CONFIG);
+    }
+
+    public Set<Short> boundedRequestApiKeys() {
+        return getList(SocketServerConfigs.BOUNDED_REQUEST_API_KEYS_CONFIG).stream()
+                .map(String::trim)
+                .filter(id -> !id.isEmpty())
+                .map(Short::valueOf)
+                .collect(Collectors.toUnmodifiableSet());
+    }
+
     public int socketListenBacklogSize() {
         return getInt(SocketServerConfigs.SOCKET_LISTEN_BACKLOG_SIZE_CONFIG);
     }

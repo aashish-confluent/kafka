@@ -19,7 +19,9 @@ package org.apache.kafka.network;
 import org.apache.kafka.common.Endpoint;
 import org.apache.kafka.common.KafkaException;
 import org.apache.kafka.common.config.ConfigDef;
+import org.apache.kafka.common.config.ConfigException;
 import org.apache.kafka.common.network.ListenerName;
+import org.apache.kafka.common.protocol.ApiKeys;
 import org.apache.kafka.common.security.auth.SecurityProtocol;
 
 import java.util.ArrayList;
@@ -96,6 +98,43 @@ public class SocketServerConfigs {
     public static final int SOCKET_REQUEST_MAX_BYTES_DEFAULT = 100 * 1024 * 1024;
     public static final String SOCKET_REQUEST_MAX_BYTES_DOC = "The maximum number of bytes in a socket request";
 
+    public static final String BOUNDED_REQUEST_MAX_BYTES_CONFIG = "bounded.request.max.bytes";
+    public static final int BOUNDED_REQUEST_MAX_BYTES_DEFAULT = -1;
+    public static final String BOUNDED_REQUEST_MAX_BYTES_DOC = "The maximum number of bytes allowed for requests of the " +
+            "API keys listed in <code>bounded.request.api.keys</code> (e.g., ListOffsets). Requests of those API keys that " +
+            "exceed this size are rejected before allocating the payload buffer. Set to -1 to disable enforcement (the default). " +
+            "Updates take effect for connections established after the change.";
+
+    public static final String BOUNDED_REQUEST_API_KEYS_CONFIG = "bounded.request.api.keys";
+    public static final String BOUNDED_REQUEST_API_KEYS_DEFAULT = "";
+    public static final String BOUNDED_REQUEST_API_KEYS_DOC = "Comma-separated list of API key IDs (numeric) whose " +
+            "requests are subject to the <code>bounded.request.max.bytes</code> size limit. An empty list (the default) " +
+            "disables enforcement for all API keys. Updates take effect for connections established after the change.";
+
+    public static final ConfigDef.Validator BOUNDED_REQUEST_API_KEYS_VALIDATOR = new ConfigDef.Validator() {
+        @Override
+        public void ensureValid(String name, Object value) {
+            if (value == null)
+                return;
+            for (Object entry : (List<?>) value) {
+                String id = String.valueOf(entry).trim();
+                if (id.isEmpty())
+                    continue;
+                try {
+                    if (!ApiKeys.hasId(Short.parseShort(id)))
+                        throw new ConfigException(name, value, "Unknown api key id: " + id);
+                } catch (NumberFormatException e) {
+                    throw new ConfigException(name, value, "Entries must be numeric api key ids: " + id);
+                }
+            }
+        }
+
+        @Override
+        public String toString() {
+            return "List of numeric api key ids";
+        }
+    };
+
     public static final String SOCKET_LISTEN_BACKLOG_SIZE_CONFIG = "socket.listen.backlog.size";
     public static final int SOCKET_LISTEN_BACKLOG_SIZE_DEFAULT = 50;
     public static final String SOCKET_LISTEN_BACKLOG_SIZE_DOC = "The maximum number of pending connections on the socket. " +
@@ -159,6 +198,8 @@ public class SocketServerConfigs {
             .define(SOCKET_SEND_BUFFER_BYTES_CONFIG, INT, SOCKET_SEND_BUFFER_BYTES_DEFAULT, HIGH, SOCKET_SEND_BUFFER_BYTES_DOC)
             .define(SOCKET_RECEIVE_BUFFER_BYTES_CONFIG, INT, SOCKET_RECEIVE_BUFFER_BYTES_DEFAULT, HIGH, SOCKET_RECEIVE_BUFFER_BYTES_DOC)
             .define(SOCKET_REQUEST_MAX_BYTES_CONFIG, INT, SOCKET_REQUEST_MAX_BYTES_DEFAULT, atLeast(1), HIGH, SOCKET_REQUEST_MAX_BYTES_DOC)
+            .define(BOUNDED_REQUEST_MAX_BYTES_CONFIG, INT, BOUNDED_REQUEST_MAX_BYTES_DEFAULT, atLeast(-1), MEDIUM, BOUNDED_REQUEST_MAX_BYTES_DOC)
+            .define(BOUNDED_REQUEST_API_KEYS_CONFIG, LIST, BOUNDED_REQUEST_API_KEYS_DEFAULT, BOUNDED_REQUEST_API_KEYS_VALIDATOR, MEDIUM, BOUNDED_REQUEST_API_KEYS_DOC)
             .define(SOCKET_LISTEN_BACKLOG_SIZE_CONFIG, INT, SOCKET_LISTEN_BACKLOG_SIZE_DEFAULT, atLeast(1), MEDIUM, SOCKET_LISTEN_BACKLOG_SIZE_DOC)
             .define(MAX_CONNECTIONS_PER_IP_CONFIG, INT, MAX_CONNECTIONS_PER_IP_DEFAULT, atLeast(0), MEDIUM, MAX_CONNECTIONS_PER_IP_DOC)
             .define(MAX_CONNECTIONS_PER_IP_OVERRIDES_CONFIG, STRING, MAX_CONNECTIONS_PER_IP_OVERRIDES_DEFAULT, MEDIUM, MAX_CONNECTIONS_PER_IP_OVERRIDES_DOC)

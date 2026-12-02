@@ -918,6 +918,8 @@ class KafkaConfigTest {
         case SocketServerConfigs.SOCKET_SEND_BUFFER_BYTES_CONFIG => assertPropertyInvalid(baseProperties, name, "not_a_number")
         case SocketServerConfigs.SOCKET_RECEIVE_BUFFER_BYTES_CONFIG => assertPropertyInvalid(baseProperties, name, "not_a_number")
         case SocketServerConfigs.SOCKET_LISTEN_BACKLOG_SIZE_CONFIG => assertPropertyInvalid(baseProperties, name, "not_a_number")
+        case SocketServerConfigs.BOUNDED_REQUEST_MAX_BYTES_CONFIG => assertPropertyInvalid(baseProperties, name, "not_a_number", "-2")
+        case SocketServerConfigs.BOUNDED_REQUEST_API_KEYS_CONFIG => assertPropertyInvalid(baseProperties, name, "not_a_number", "9999")
         case SocketServerConfigs.MAX_CONNECTIONS_PER_IP_OVERRIDES_CONFIG =>
           assertPropertyInvalid(baseProperties, name, "127.0.0.1:not_a_number")
         case SocketServerConfigs.CONNECTIONS_MAX_IDLE_MS_CONFIG => assertPropertyInvalid(baseProperties, name, "not_a_number")

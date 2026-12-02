@@ -30,6 +30,7 @@ import java.net.SocketAddress;
 import java.nio.channels.SelectionKey;
 import java.nio.channels.SocketChannel;
 import java.util.Optional;
+import java.util.Set;
 import java.util.function.Supplier;
 
 /**
@@ -122,6 +123,8 @@ public class KafkaChannel implements AutoCloseable {
     private long networkThreadTimeNanos;
     private final int maxReceiveSize;
     private final MemoryPool memoryPool;
+    private Set<Short> boundedRequestApiKeys = Set.of();
+    private int boundedRequestMaxBytes = NetworkReceive.UNLIMITED;
     private final ChannelMetadataRegistry metadataRegistry;
     private NetworkReceive receive;
     private NetworkSend send;
@@ -386,6 +389,11 @@ public class KafkaChannel implements AutoCloseable {
         return socket.getInetAddress().toString();
     }
 
+    public void setBoundedRequestSizeLimit(Set<Short> boundedRequestApiKeys, int boundedRequestMaxBytes) {
+        this.boundedRequestApiKeys = boundedRequestApiKeys;
+        this.boundedRequestMaxBytes = boundedRequestMaxBytes;
+    }
+
     public void setSend(NetworkSend send) {
         if (this.send != null)
             throw new IllegalStateException("Attempt to begin a send operation with prior send operation still in progress, connection id is " + id);
@@ -406,7 +414,7 @@ public class KafkaChannel implements AutoCloseable {
 
     public long read() throws IOException {
         if (receive == null) {
-            receive = new NetworkReceive(maxReceiveSize, id, memoryPool);
+            receive = new NetworkReceive(maxReceiveSize, id, memoryPool, boundedRequestApiKeys, boundedRequestMaxBytes);
         }
 
         long bytesReceived = receive(this.receive);

@@ -380,6 +380,50 @@ class SocketServerTest {
   }
 
   @Test
+  def testBoundedRequestSizeLimit(): Unit = {
+    val boundedProps = new Properties()
+    boundedProps.putAll(props)
+    boundedProps.put(SocketServerConfigs.BOUNDED_REQUEST_MAX_BYTES_CONFIG, "10")
+    boundedProps.put(SocketServerConfigs.BOUNDED_REQUEST_API_KEYS_CONFIG, ApiKeys.PRODUCE.id.toString)
+    shutdownServerAndMetrics(server)
+    server = new SocketServer(KafkaConfig.fromProps(boundedProps), new Metrics, Time.SYSTEM, credentialProvider, apiVersionManager)
+    server.enableRequestProcessing(Map.empty).get(1, TimeUnit.MINUTES)
+
+    val socket = connect()
+    sendRequest(socket, apiVersionRequestBytes("", ApiKeys.API_VERSIONS.latestVersion))
+    assertNotNull(receiveRequest(server.dataPlaneRequestChannel))
+
+    val boundedSocket = connect()
+    sendRequest(boundedSocket, producerRequestBytes())
+    boundedSocket.setSoTimeout(15000)
+    assertEquals(-1, boundedSocket.getInputStream.read())
+    assertNull(server.dataPlaneRequestChannel.receiveRequest(100))
+  }
+
+  @Test
+  def testBoundedRequestSizeLimitReconfigure(): Unit = {
+    val existingSocket = connect()
+    sendRequest(existingSocket, producerRequestBytes())
+    processRequest(server.dataPlaneRequestChannel, receiveRequest(server.dataPlaneRequestChannel))
+    receiveResponse(existingSocket)
+
+    val newProps = new Properties()
+    newProps.putAll(props)
+    newProps.put(SocketServerConfigs.BOUNDED_REQUEST_MAX_BYTES_CONFIG, "10")
+    newProps.put(SocketServerConfigs.BOUNDED_REQUEST_API_KEYS_CONFIG, ApiKeys.PRODUCE.id.toString)
+    server.reconfigure(config, KafkaConfig.fromProps(newProps))
+
+    sendRequest(existingSocket, producerRequestBytes())
+    assertNotNull(receiveRequest(server.dataPlaneRequestChannel))
+
+    val newSocket = connect()
+    sendRequest(newSocket, producerRequestBytes())
+    newSocket.setSoTimeout(15000)
+    assertEquals(-1, newSocket.getInputStream.read())
+    assertNull(server.dataPlaneRequestChannel.receiveRequest(100))
+  }
+
+  @Test
   def testGracefulClose(): Unit = {
     val plainSocket = connect()
     val serializedBytes = producerRequestBytes()

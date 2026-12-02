@@ -119,6 +119,8 @@ public class Selector implements Selectable, AutoCloseable {
     private final SelectorMetrics sensors;
     private final ChannelBuilder channelBuilder;
     private final int maxReceiveSize;
+    private volatile Set<Short> boundedRequestApiKeys = Set.of();
+    private volatile int boundedRequestMaxBytes = NetworkReceive.UNLIMITED;
     private final boolean recordTimePerConnection;
     private final IdleExpiryManager idleExpiryManager;
     private final LinkedHashMap<String, DelayedAuthenticationFailureClose> delayedClosingChannels;
@@ -233,6 +235,11 @@ public class Selector implements Selectable, AutoCloseable {
         this(NetworkReceive.UNLIMITED, connectionMaxIdleMS, failedAuthenticationDelayMs, metrics, time, metricGrpPrefix, Map.of(), true, channelBuilder, logContext);
     }
 
+    public void setBoundedRequestSizeLimit(Set<Short> boundedRequestApiKeys, int boundedRequestMaxBytes) {
+        this.boundedRequestApiKeys = boundedRequestApiKeys;
+        this.boundedRequestMaxBytes = boundedRequestMaxBytes;
+    }
+
     /**
      * Begin connecting to the given address and add the connection to this nioSelector associated with the given id
      * number.
@@ -340,6 +347,7 @@ public class Selector implements Selectable, AutoCloseable {
             metadataRegistry = new SelectorChannelMetadataRegistry();
             KafkaChannel channel = channelBuilder.buildChannel(id, key, maxReceiveSize, memoryPool, metadataRegistry);
             key.attach(channel);
+            channel.setBoundedRequestSizeLimit(boundedRequestApiKeys, boundedRequestMaxBytes);
             return channel;
         } catch (Exception e) {
             try {

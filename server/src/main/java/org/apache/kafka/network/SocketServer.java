@@ -29,7 +29,9 @@ public class SocketServer {
             SocketServerConfigs.MAX_CONNECTIONS_PER_IP_CONFIG,
             SocketServerConfigs.MAX_CONNECTIONS_PER_IP_OVERRIDES_CONFIG,
             SocketServerConfigs.MAX_CONNECTIONS_CONFIG,
-            SocketServerConfigs.MAX_CONNECTION_CREATION_RATE_CONFIG);
+            SocketServerConfigs.MAX_CONNECTION_CREATION_RATE_CONFIG,
+            SocketServerConfigs.BOUNDED_REQUEST_MAX_BYTES_CONFIG,
+            SocketServerConfigs.BOUNDED_REQUEST_API_KEYS_CONFIG);
 
     public static final Set<String> LISTENER_RECONFIGURABLE_CONFIGS = Set.of(
             SocketServerConfigs.MAX_CONNECTIONS_CONFIG,

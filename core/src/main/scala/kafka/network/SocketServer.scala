@@ -337,6 +337,12 @@ class SocketServer(
       info(s"Updating broker-wide maxConnectionCreationRate: $maxConnectionRate")
       connectionQuotas.updateBrokerMaxConnectionRate(maxConnectionRate)
     }
+    val boundedRequestApiKeys = newConfig.boundedRequestApiKeys
+    val boundedRequestMaxBytes = newConfig.boundedRequestMaxBytes
+    if (boundedRequestApiKeys != oldConfig.boundedRequestApiKeys || boundedRequestMaxBytes != oldConfig.boundedRequestMaxBytes) {
+      info(s"Updating bounded request size limit: apiKeys=$boundedRequestApiKeys, maxBytes=$boundedRequestMaxBytes")
+      dataPlaneAcceptors.asScala.values.flatMap(_.processors).foreach(_.selector.setBoundedRequestSizeLimit(boundedRequestApiKeys, boundedRequestMaxBytes))
+    }
   }
 
   // For test usage
@@ -846,7 +852,9 @@ private[kafka] class Processor(
         Some(reconfigurable)
       case _ => None
     }
-    (createSelector(channelBuilder), reconfigurableChannelBuilder)
+    val selector = createSelector(channelBuilder)
+    selector.setBoundedRequestSizeLimit(config.boundedRequestApiKeys, config.boundedRequestMaxBytes)
+    (selector, reconfigurableChannelBuilder)
   }
 
   // Visible to override for testing
