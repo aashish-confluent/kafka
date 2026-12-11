@@ -295,6 +295,7 @@ public class SslTransportLayer implements TransportLayer {
 
         int read = 0;
         boolean readable = key.isReadable();
+        boolean handled = false;
         try {
             // Read any available bytes before attempting any writes to ensure that handshake failures
             // reported by the peer are processed even if writes fail (since peer closes connection
@@ -305,9 +306,12 @@ public class SslTransportLayer implements TransportLayer {
             doHandshake();
             if (ready())
                 updateBytesBuffered(true);
+            handled = true;
         } catch (SSLException e) {
+            handled = true;
             maybeProcessHandshakeFailure(e, true, null);
         } catch (IOException e) {
+            handled = true;
             maybeThrowSslAuthenticationException();
 
             // This exception could be due to a write. If there is data available to unwrap in the buffer, or data available
@@ -325,6 +329,9 @@ public class SslTransportLayer implements TransportLayer {
 
             // If we get here, this is not a handshake failure, throw the original IOException
             throw e;
+        } finally {
+            if (!handled)
+                markHandshakeFailed();
         }
 
         // Read from socket failed, so throw any pending handshake exception or EOF exception.
@@ -448,9 +455,21 @@ public class SslTransportLayer implements TransportLayer {
             if (task == null) {
                 break;
             }
-            task.run();
+            boolean completed = false;
+            try {
+                task.run();
+                completed = true;
+            } finally {
+                if (!completed)
+                    markHandshakeFailed();
+            }
         }
         return sslEngine.getHandshakeStatus();
+    }
+
+    private void markHandshakeFailed() {
+        state = State.HANDSHAKE_FAILED;
+        sslEngine.closeOutbound();
     }
 
     /**
@@ -991,6 +1010,8 @@ public class SslTransportLayer implements TransportLayer {
 
     // If handshake has already failed, throw the authentication exception.
     private void maybeThrowSslAuthenticationException() {
+        if (handshakeException == null && state == State.HANDSHAKE_FAILED)
+            handshakeException = new SslAuthenticationException("SSL handshake failed");
         if (handshakeException != null)
             throw handshakeException;
     }

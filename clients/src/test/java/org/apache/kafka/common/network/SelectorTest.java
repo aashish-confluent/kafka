@@ -75,6 +75,7 @@ import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockConstruction;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -795,6 +796,26 @@ public class SelectorTest {
         verify(kafkaChannel).close();
         verify(selectionKey).cancel();
         socket.close();
+    }
+
+    @Test
+    public void testPendingConnectIsNotDisconnected() throws Exception {
+        KafkaChannel kafkaChannel = mock(KafkaChannel.class);
+        when(kafkaChannel.id()).thenReturn("1");
+        when(kafkaChannel.finishConnect()).thenReturn(false);
+
+        SelectionKey selectionKey = mock(SelectionKey.class);
+        when(kafkaChannel.selectionKey()).thenReturn(selectionKey);
+        when(selectionKey.isConnectable()).thenReturn(true);
+        when(selectionKey.attachment()).thenReturn(kafkaChannel);
+
+        selector.pollSelectionKeys(Set.of(selectionKey), false, System.nanoTime());
+
+        verify(kafkaChannel).finishConnect();
+        assertFalse(selector.connected().contains(kafkaChannel.id()));
+        assertFalse(selector.disconnected().containsKey(kafkaChannel.id()));
+        verify(kafkaChannel, never()).disconnect();
+        verify(kafkaChannel, never()).close();
     }
 
     @Test

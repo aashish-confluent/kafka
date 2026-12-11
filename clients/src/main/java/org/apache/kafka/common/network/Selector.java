@@ -112,6 +112,7 @@ public class Selector implements Selectable, AutoCloseable {
     private final List<NetworkSend> completedSends;
     private final LinkedHashMap<String, NetworkReceive> completedReceives;
     private final Set<SelectionKey> immediatelyConnectedKeys;
+    private final Set<KafkaChannel> channelsFailedWithError;
     private final Map<String, KafkaChannel> closingChannels;
     private Set<SelectionKey> keysWithBufferedRead;
     private final Map<String, ChannelState> disconnected;
@@ -172,6 +173,7 @@ public class Selector implements Selectable, AutoCloseable {
         this.completedSends = new ArrayList<>();
         this.completedReceives = new LinkedHashMap<>();
         this.immediatelyConnectedKeys = new HashSet<>();
+        this.channelsFailedWithError = new HashSet<>();
         this.closingChannels = new HashMap<>();
         this.keysWithBufferedRead = new HashSet<>();
         this.connected = new ArrayList<>();
@@ -458,11 +460,12 @@ public class Selector implements Selectable, AutoCloseable {
             throw new IllegalArgumentException("timeout should be >= 0");
 
         boolean madeReadProgressLastCall = madeReadProgressLastPoll;
+        boolean closingChannelsFailedWithError = !channelsFailedWithError.isEmpty();
         clear();
 
         boolean dataInBuffers = !keysWithBufferedRead.isEmpty();
 
-        if (!immediatelyConnectedKeys.isEmpty() || (madeReadProgressLastCall && dataInBuffers))
+        if (!immediatelyConnectedKeys.isEmpty() || (madeReadProgressLastCall && dataInBuffers) || closingChannelsFailedWithError)
             timeout = 0;
 
         if (!memoryPool.isOutOfMemory() && outOfMemory) {
@@ -485,18 +488,21 @@ public class Selector implements Selectable, AutoCloseable {
         if (numReadyKeys > 0 || !immediatelyConnectedKeys.isEmpty() || dataInBuffers) {
             Set<SelectionKey> readyKeys = this.nioSelector.selectedKeys();
 
-            // Poll from channels that have buffered data (but nothing more from the underlying socket)
-            if (dataInBuffers) {
-                keysWithBufferedRead.removeAll(readyKeys); //so no channel gets polled twice
-                Set<SelectionKey> toPoll = keysWithBufferedRead;
-                keysWithBufferedRead = new HashSet<>(); //poll() calls will repopulate if needed
-                pollSelectionKeys(toPoll, false, endSelect);
-            }
+            try {
+                // Poll from channels that have buffered data (but nothing more from the underlying socket)
+                if (dataInBuffers) {
+                    keysWithBufferedRead.removeAll(readyKeys); //so no channel gets polled twice
+                    Set<SelectionKey> toPoll = keysWithBufferedRead;
+                    keysWithBufferedRead = new HashSet<>(); //poll() calls will repopulate if needed
+                    pollSelectionKeys(toPoll, false, endSelect);
+                }
 
-            // Poll from channels where the underlying socket has more data
-            pollSelectionKeys(readyKeys, false, endSelect);
-            // Clear all selected keys so that they are excluded from the ready count for the next select
-            readyKeys.clear();
+                // Poll from channels where the underlying socket has more data
+                pollSelectionKeys(readyKeys, false, endSelect);
+            } finally {
+                // Clear all selected keys so that they are excluded from the ready count for the next select
+                readyKeys.clear();
+            }
 
             pollSelectionKeys(immediatelyConnectedKeys, true, endSelect);
             immediatelyConnectedKeys.clear();
@@ -529,6 +535,7 @@ public class Selector implements Selectable, AutoCloseable {
             KafkaChannel channel = channel(key);
             long channelStartTimeNanos = recordTimePerConnection ? time.nanoseconds() : 0;
             boolean sendFailed = false;
+            boolean handled = false;
             String nodeId = channel.id();
 
             // register all per-connection metrics at once
@@ -550,6 +557,7 @@ public class Selector implements Selectable, AutoCloseable {
                                 socketChannel.socket().getSoTimeout(),
                                 nodeId);
                     } else {
+                        handled = true;
                         continue;
                     }
                 }
@@ -618,6 +626,7 @@ public class Selector implements Selectable, AutoCloseable {
                 if (!key.isValid())
                     close(channel, CloseMode.GRACEFUL);
 
+                handled = true;
             } catch (Exception e) {
                 String desc = String.format("%s (channelId=%s)", channel.socketDescription(), channel.id());
                 // Its authentication already failed and was counted, and it keeps the close that was delayed then
@@ -649,7 +658,12 @@ public class Selector implements Selectable, AutoCloseable {
                 } else {
                     close(channel, sendFailed ? CloseMode.NOTIFY_ONLY : CloseMode.GRACEFUL);
                 }
+                handled = true;
             } finally {
+                if (!handled) {
+                    channel.disconnect();
+                    channelsFailedWithError.add(channel);
+                }
                 maybeRecordTimePerConnection(channel, channelStartTimeNanos);
             }
         }
@@ -864,6 +878,12 @@ public class Selector implements Selectable, AutoCloseable {
         this.completedReceives.clear();
         this.connected.clear();
         this.disconnected.clear();
+
+        for (KafkaChannel channel : this.channelsFailedWithError) {
+            if (this.channels.get(channel.id()) == channel)
+                close(channel, CloseMode.NOTIFY_ONLY);
+        }
+        this.channelsFailedWithError.clear();
 
         // Remove closed channels after all their buffered receives have been processed or if a send was requested
         for (Iterator<Map.Entry<String, KafkaChannel>> it = closingChannels.entrySet().iterator(); it.hasNext(); ) {

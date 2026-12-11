@@ -900,6 +900,48 @@ public class SslTransportLayerTest {
         testIOExceptionsDuringHandshake(args, server::closeKafkaChannels, FailureAction.NO_OP);
     }
 
+    @ParameterizedTest
+    @ArgumentsSource(SslTransportLayerArgumentsProvider.class)
+    public void testChannelClosedAfterErrorFromHandshakeTask(Args args) throws Exception {
+        String node = connectAndFailHandshakeTask(args);
+        Object transportLayer = TestUtils.fieldValue(selector.channel(node), KafkaChannel.class, "transportLayer");
+        assertEquals("HANDSHAKE_FAILED", TestUtils.fieldValue(transportLayer, SslTransportLayer.class, "state").toString());
+
+        long startMs = System.currentTimeMillis();
+        selector.poll(5000L);
+        assertTrue(System.currentTimeMillis() - startMs < 2500, "The channel was not closed on the next poll");
+
+        assertNull(selector.channel(node));
+        assertEquals(ChannelState.State.AUTHENTICATE, selector.disconnected().get(node).state());
+    }
+
+    @ParameterizedTest
+    @ArgumentsSource(SslTransportLayerArgumentsProvider.class)
+    public void testChannelClosedLocallyAfterErrorFromHandshakeTask(Args args) throws Exception {
+        String node = connectAndFailHandshakeTask(args);
+        selector.close(node);
+        selector.poll(0L);
+
+        assertNull(selector.channel(node));
+        assertFalse(selector.disconnected().containsKey(node));
+    }
+
+    private String connectAndFailHandshakeTask(Args args) throws Exception {
+        server = createEchoServer(args, SecurityProtocol.SSL);
+        TestSslChannelBuilder channelBuilder = new TestSslChannelBuilder(ConnectionMode.CLIENT);
+        channelBuilder.failDelegatedTask = true;
+        channelBuilder.configure(args.sslClientConfigs);
+        selector = new Selector(10000, new Metrics(), TIME, "MetricGroup", channelBuilder, new LogContext());
+        String node = "0";
+        selector.connect(node, new InetSocketAddress("localhost", server.port()), BUFFER_SIZE, BUFFER_SIZE, NetworkTestUtils.CLIENT_INSTANCE_ID);
+
+        assertThrows(StackOverflowError.class, () -> {
+            for (int i = 0; i < 30; i++)
+                selector.poll(1000L);
+        });
+        return node;
+    }
+
     private void testIOExceptionsDuringHandshake(Args args,
                                                  FailureAction readFailureAction,
                                                  FailureAction flushFailureAction) throws Exception {
@@ -2171,6 +2213,7 @@ public class SslTransportLayerTest {
         FailureAction readFailureAction = FailureAction.NO_OP;
         FailureAction flushFailureAction = FailureAction.NO_OP;
         int flushDelayCount = 0;
+        boolean failDelegatedTask = false;
 
         public TestSslChannelBuilder(ConnectionMode connectionMode) {
             super(connectionMode, null, false);
@@ -2242,6 +2285,18 @@ public class SslTransportLayerTest {
             @Override
             protected int applicationBufferSize() {
                 return appBufSize.updateAndGet(super.applicationBufferSize(), true);
+            }
+
+            @Override
+            protected Runnable delegatedTask() {
+                Runnable task = super.delegatedTask();
+                if (task == null || !failDelegatedTask)
+                    return task;
+                failDelegatedTask = false;
+                return () -> {
+                    task.run();
+                    throw new StackOverflowError("Test");
+                };
             }
 
             @Override
