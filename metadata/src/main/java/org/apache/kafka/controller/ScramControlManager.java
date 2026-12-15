@@ -36,6 +36,8 @@ import org.apache.kafka.timeline.TimelineHashMap;
 
 import org.slf4j.Logger;
 
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
@@ -56,6 +58,7 @@ import static org.apache.kafka.common.protocol.Errors.UNSUPPORTED_VERSION;
  */
 public class ScramControlManager {
     static final int MAX_ITERATIONS = 16384;
+    static final int MAX_SALT_LENGTH = 1024;
 
     static class Builder {
         private LogContext logContext = null;
@@ -304,6 +307,15 @@ public class ScramControlManager {
             return new ApiError(UNACCEPTABLE_CREDENTIAL, "Too few iterations");
         } else if (upsertion.iterations() > MAX_ITERATIONS) {
             return new ApiError(UNACCEPTABLE_CREDENTIAL, "Too many iterations");
+        } else if (upsertion.salt().length > MAX_SALT_LENGTH) {
+            return new ApiError(UNACCEPTABLE_CREDENTIAL, "Salt is too long");
+        }
+        try {
+            if (upsertion.saltedPassword().length != MessageDigest.getInstance(internalMechanism.hashAlgorithm()).getDigestLength()) {
+                return new ApiError(UNACCEPTABLE_CREDENTIAL, "Invalid salted password length");
+            }
+        } catch (NoSuchAlgorithmException e) {
+            return ApiError.fromThrowable(e);
         }
         return ApiError.NONE;
     }
