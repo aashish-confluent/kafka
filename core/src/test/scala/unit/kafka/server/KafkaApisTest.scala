@@ -4481,6 +4481,61 @@ class KafkaApisTest extends Logging {
     testConsumerListOffsetWithUnsupportedVersion(-6, 1)
   }
 
+  @Test
+  def testDeleteRecordsWithCollidingTopicNamesClosesConnectionWhenCompletedLater(): Unit = {
+    val topic = "foo"
+    addTopicToMetadataCache(topic, numPartitions = 1)
+    var names = Seq("")
+    while (names.size < 1024) names = names.flatMap(n => Seq(n + "Aa", n + "BB"))
+    val topics = new util.ArrayList[DeleteRecordsRequestData.DeleteRecordsTopic]()
+    (topic +: names).foreach(name => topics.add(new DeleteRecordsRequestData.DeleteRecordsTopic()
+      .setName(name)
+      .setPartitions(util.List.of(new DeleteRecordsRequestData.DeleteRecordsPartition().setPartitionIndex(0).setOffset(1L)))))
+    val request = buildRequest(new DeleteRecordsRequest.Builder(
+      new DeleteRecordsRequestData().setTopics(topics).setTimeoutMs(5000)).build())
+    kafkaApis = createKafkaApis()
+
+    kafkaApis.handle(request, RequestLocal.noCaching)
+
+    val callback: ArgumentCaptor[Map[TopicPartition, DeleteRecordsResponseData.DeleteRecordsPartitionResult] => Unit] =
+      ArgumentCaptor.forClass(classOf[Map[TopicPartition, DeleteRecordsResponseData.DeleteRecordsPartitionResult] => Unit])
+    verify(replicaManager).deleteRecords(anyLong(), any(), callback.capture(), anyBoolean())
+    callback.getValue.apply(Map(new TopicPartition(topic, 0) -> new DeleteRecordsResponseData.DeleteRecordsPartitionResult()
+      .setPartitionIndex(0).setLowWatermark(1L).setErrorCode(Errors.NONE.code)))
+
+    verify(requestChannel, never()).sendResponse(any(), any())
+    verify(requestChannel).closeConnection(ArgumentMatchers.eq(request), any())
+  }
+
+  @Test
+  def testMetadataWithManyUnknownTopicIds(): Unit = {
+    when(clientRequestQuotaManager.maybeRecordAndGetThrottleTimeMs(any[Request](), any[Long])).thenReturn(0)
+    val topics = new util.ArrayList[MetadataRequestData.MetadataRequestTopic]()
+    (0 until 1001).foreach(_ => topics.add(new MetadataRequestData.MetadataRequestTopic().setTopicId(Uuid.randomUuid())))
+    val request = buildRequest(new MetadataRequest(new MetadataRequestData().setTopics(topics), 12.toShort))
+    kafkaApis = createKafkaApis()
+
+    kafkaApis.handle(request, RequestLocal.noCaching)
+
+    val response = verifyNoThrottling[MetadataResponse](request)
+    assertEquals(1001, response.data.topics.size)
+    assertEquals(1001, response.errorCounts.get(Errors.UNKNOWN_TOPIC_ID))
+  }
+
+  @Test
+  def testMetadataWithCollidingTopicIdsClosesConnection(): Unit = {
+    val topics = new util.ArrayList[MetadataRequestData.MetadataRequestTopic]()
+    (1 to 1024).foreach(i => topics.add(new MetadataRequestData.MetadataRequestTopic()
+      .setTopicId(new Uuid(i.toLong, i.toLong ^ 0x123456789abcdef0L))))
+    val request = buildRequest(new MetadataRequest(new MetadataRequestData().setTopics(topics), 12.toShort))
+    kafkaApis = createKafkaApis()
+
+    kafkaApis.handle(request, RequestLocal.noCaching)
+
+    verify(requestChannel, never()).sendResponse(any(), any())
+    verify(requestChannel).closeConnection(ArgumentMatchers.eq(request), any())
+  }
+
   /**
    * Verifies that the metadata response is correct if the broker listeners are inconsistent (i.e. one broker has
    * more listeners than another) and the request is sent on the listener that exists in both brokers.

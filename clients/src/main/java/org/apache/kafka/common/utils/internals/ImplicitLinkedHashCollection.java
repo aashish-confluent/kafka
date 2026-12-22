@@ -306,7 +306,14 @@ public class ImplicitLinkedHashCollection<E extends ImplicitLinkedHashCollection
     }
 
     final int slot(Element[] curElements, Object e) {
-        return (e.hashCode() & 0x7fffffff) % curElements.length;
+        // Mix the hash code bits (Murmur3 fmix32) so that similar hash codes do not end up in adjacent slots.
+        int hash = e.hashCode();
+        hash ^= hash >>> 16;
+        hash *= 0x85ebca6b;
+        hash ^= hash >>> 13;
+        hash *= 0xc2b2ae35;
+        hash ^= hash >>> 16;
+        return (hash & 0x7fffffff) % curElements.length;
     }
 
     /**
@@ -400,7 +407,7 @@ public class ImplicitLinkedHashCollection<E extends ImplicitLinkedHashCollection
         if ((size + 1) >= elements.length / 2) {
             changeCapacity(calculateCapacity(elements.length));
         }
-        int slot = addInternal(newElement, elements);
+        int slot = addInternal(newElement, elements, maxProbeLength());
         if (slot >= 0) {
             addToListTail(head, elements, slot);
             size++;
@@ -416,16 +423,25 @@ public class ImplicitLinkedHashCollection<E extends ImplicitLinkedHashCollection
     }
 
     /**
+     * Returns the maximum number of slots probed when adding an element.
+     */
+    int maxProbeLength() {
+        return Integer.MAX_VALUE;
+    }
+
+    /**
      * Adds a new element to the appropriate place in the elements array.
      *
      * @param newElement    The new element to add.
      * @param addElements   The elements array.
+     * @param maxProbe      The maximum number of slots to probe.
      * @return              The index at which the element was inserted, or INVALID_INDEX
      *                      if the element could not be inserted.
      */
-    int addInternal(Element newElement, Element[] addElements) {
+    int addInternal(Element newElement, Element[] addElements, int maxProbe) {
         int slot = slot(addElements, newElement);
-        for (int seen = 0; seen < addElements.length; seen++) {
+        int probes = Math.min(addElements.length, maxProbe);
+        for (int seen = 0; seen < probes; seen++) {
             Element element = addElements[slot];
             if (element == null) {
                 addElements[slot] = newElement;
@@ -450,7 +466,7 @@ public class ImplicitLinkedHashCollection<E extends ImplicitLinkedHashCollection
             Element element = elements[index];
             // Read the next index before addToListTail overwrites it.
             index = element.next();
-            int newSlot = addInternal(element, newElements);
+            int newSlot = addInternal(element, newElements, newElements.length);
             addToListTail(newHead, newElements, newSlot);
         }
         this.elements = newElements;

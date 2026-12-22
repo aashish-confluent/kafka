@@ -43,6 +43,12 @@ import java.util.List;
  */
 public class ImplicitLinkedHashMultiCollection<E extends ImplicitLinkedHashCollection.Element>
         extends ImplicitLinkedHashCollection<E> {
+    /**
+     * The maximum number of slots probed when adding an element. Elements with equal keys are not
+     * deduplicated, so they all end up in one probe run, and this bounds the cost of each add.
+     */
+    static final int MAX_PROBE_LENGTH = 1000;
+
     public ImplicitLinkedHashMultiCollection() {
         super(0);
     }
@@ -55,19 +61,25 @@ public class ImplicitLinkedHashMultiCollection<E extends ImplicitLinkedHashColle
         super(iter);
     }
 
+    @Override
+    int maxProbeLength() {
+        return MAX_PROBE_LENGTH;
+    }
 
     /**
      * Adds a new element to the appropriate place in the elements array.
      *
      * @param newElement    The new element to add.
      * @param addElements   The elements array.
+     * @param maxProbe      The maximum number of slots to probe.
      * @return              The index at which the element was inserted, or INVALID_INDEX
      *                      if the element could not be inserted.
      */
     @Override
-    int addInternal(Element newElement, Element[] addElements) {
+    int addInternal(Element newElement, Element[] addElements, int maxProbe) {
         int slot = slot(addElements, newElement);
-        for (int seen = 0; seen < addElements.length; seen++) {
+        int probes = Math.min(addElements.length, maxProbe);
+        for (int seen = 0; seen < probes; seen++) {
             Element element = addElements[slot];
             if (element == null) {
                 addElements[slot] = newElement;
@@ -76,9 +88,11 @@ public class ImplicitLinkedHashMultiCollection<E extends ImplicitLinkedHashColle
             if (element == newElement) {
                 return INVALID_INDEX;
             }
-            slot = (slot + 1) % addElements.length;
+            if (++slot == addElements.length) {
+                slot = 0;
+            }
         }
-        throw new RuntimeException("Not enough hash table slots to add a new element.");
+        throw new RuntimeException("Unable to add a new element: the probe sequence exceeded " + probes + " slots.");
     }
 
     /**

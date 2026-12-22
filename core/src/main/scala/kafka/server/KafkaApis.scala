@@ -138,17 +138,17 @@ class KafkaApis(val requestChannel: RequestChannel,
     def responseCallback(responseOpt: Optional[AbstractResponse]): Unit = {
       responseOpt.toScala match {
         case Some(response) => requestHelper.sendForwardedResponse(request, response)
-        case None => handleInvalidVersionsDuringForwarding(request)
+        case None => closeConnectionOnFailedForwarding(request)
       }
     }
 
     forwardingManager.forwardRequest(request, r => responseCallback(r))
   }
 
-  private def handleInvalidVersionsDuringForwarding(request: Request): Unit = {
-    info(s"The client connection will be closed due to controller responded " +
-      s"unsupported version exception during $request forwarding. " +
-      s"This could happen when the controller changed after the connection was established.")
+  private def closeConnectionOnFailedForwarding(request: Request): Unit = {
+    info(s"The client connection will be closed because the forwarded request ${request.header} could not be " +
+      s"completed. This could happen when the controller changed after the connection was established, " +
+      s"or when the error response for the request could not be built.")
     requestChannel.closeConnection(request, Collections.emptyMap())
   }
 
@@ -1626,18 +1626,22 @@ class KafkaApis(val requestChannel: RequestChannel,
         }
       }
 
-      requestHelper.sendResponseMaybeThrottle(request, requestThrottleMs =>
-        new DeleteRecordsResponse(new DeleteRecordsResponseData()
-          .setThrottleTimeMs(requestThrottleMs)
-          .setTopics(new DeleteRecordsResponseData.DeleteRecordsTopicResultCollection(mergedResponseStatus.groupBy(_._1.topic).map { case (topic, partitionMap) =>
-            new DeleteRecordsTopicResult()
-              .setName(topic)
-              .setPartitions(new DeleteRecordsResponseData.DeleteRecordsPartitionResultCollection(partitionMap.map { case (topicPartition, partitionResult) =>
-                new DeleteRecordsPartitionResult().setPartitionIndex(topicPartition.partition)
-                  .setLowWatermark(partitionResult.lowWatermark)
-                  .setErrorCode(partitionResult.errorCode)
-              }.toList.asJava))
-          }.toList.asJava))))
+      try {
+        requestHelper.sendResponseMaybeThrottle(request, requestThrottleMs =>
+          new DeleteRecordsResponse(new DeleteRecordsResponseData()
+            .setThrottleTimeMs(requestThrottleMs)
+            .setTopics(new DeleteRecordsResponseData.DeleteRecordsTopicResultCollection(mergedResponseStatus.groupBy(_._1.topic).map { case (topic, partitionMap) =>
+              new DeleteRecordsTopicResult()
+                .setName(topic)
+                .setPartitions(new DeleteRecordsResponseData.DeleteRecordsPartitionResultCollection(partitionMap.map { case (topicPartition, partitionResult) =>
+                  new DeleteRecordsPartitionResult().setPartitionIndex(topicPartition.partition)
+                    .setLowWatermark(partitionResult.lowWatermark)
+                    .setErrorCode(partitionResult.errorCode)
+                }.toList.asJava))
+            }.toList.asJava))))
+      } catch {
+        case e: Exception => requestHelper.handleError(request, e)
+      }
     }
 
     if (authorizedForDeleteTopicOffsets.isEmpty)
@@ -2254,7 +2258,7 @@ class KafkaApis(val requestChannel: RequestChannel,
               original.data(),
               preprocessingResponses,
               result).setThrottleTimeMs(requestThrottleMs)))
-        case _ => handleInvalidVersionsDuringForwarding(request)
+        case _ => closeConnectionOnFailedForwarding(request)
       }
     }
     if (remaining.resources().isEmpty) {
@@ -2280,7 +2284,7 @@ class KafkaApis(val requestChannel: RequestChannel,
               original.data(),
               preprocessingResponses,
               result).setThrottleTimeMs(requestThrottleMs)))
-        case _ => handleInvalidVersionsDuringForwarding(request)
+        case _ => closeConnectionOnFailedForwarding(request)
       }
     }
 
