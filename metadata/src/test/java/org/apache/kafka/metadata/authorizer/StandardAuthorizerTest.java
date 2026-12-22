@@ -187,6 +187,7 @@ public class StandardAuthorizerTest {
         List<StandardAclWithId> acls = List.of(
             withId(new StandardAcl(GROUP, "*test", LITERAL, "User:alice", WILDCARD, READ, ALLOW)),
             withId(new StandardAcl(GROUP, "*pre", PREFIXED, "User:alice", WILDCARD, READ, ALLOW)),
+            withId(new StandardAcl(GROUP, "test", LITERAL, "User:alice", WILDCARD, READ, ALLOW)),
             withId(new StandardAcl(GROUP, WILDCARD, LITERAL, "User:alice", WILDCARD, ALL, DENY))
         );
         acls.forEach(acl -> authorizer.addAcl(acl.id(), acl.acl()));
