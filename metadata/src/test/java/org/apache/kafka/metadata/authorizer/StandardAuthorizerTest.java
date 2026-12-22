@@ -182,6 +182,25 @@ public class StandardAuthorizerTest {
     }
 
     @Test
+    public void testWildcardDenyAppliesToResourceNamesStartingWithAsterisk() throws Exception {
+        StandardAuthorizer authorizer = createAndInitializeStandardAuthorizer();
+        List<StandardAclWithId> acls = List.of(
+            withId(new StandardAcl(GROUP, "*test", LITERAL, "User:alice", WILDCARD, READ, ALLOW)),
+            withId(new StandardAcl(GROUP, "*pre", PREFIXED, "User:alice", WILDCARD, READ, ALLOW)),
+            withId(new StandardAcl(GROUP, WILDCARD, LITERAL, "User:alice", WILDCARD, ALL, DENY))
+        );
+        acls.forEach(acl -> authorizer.addAcl(acl.id(), acl.acl()));
+        assertEquals(List.of(DENIED, DENIED, DENIED),
+            authorizer.authorize(
+                new MockAuthorizableRequestContext.Builder()
+                    .setPrincipal(new KafkaPrincipal(USER_TYPE, "alice"))
+                    .build(),
+                List.of(newAction(READ, GROUP, "*test"),
+                    newAction(READ, GROUP, "*pre-x"),
+                    newAction(READ, GROUP, "test"))));
+    }
+
+    @Test
     public void testConfigure() {
         Map<String, Object> configs = Map.of(
             SUPER_USERS_CONFIG, "User:alice;User:chris",

@@ -397,7 +397,9 @@ public class StandardAuthorizerData {
             }
             int matchesUpTo = matchesUpTo(resourceName, acl.resourceName());
             if (matchesUpTo == acl.resourceName().length()) {
-                if (acl.patternType() == LITERAL && matchesUpTo != resourceName.length()) {
+                if (acl.patternType() == LITERAL
+                        && matchesUpTo != resourceName.length()
+                        && !acl.resourceName().equals(WILDCARD)) {
                     // This is a literal ACL whose name is a prefix of the resource name, but
                     // which doesn't match it exactly. We should skip over this ACL, but keep
                     // scanning in case there are any relevant PREFIX ACLs.
