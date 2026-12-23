@@ -1876,6 +1876,26 @@ public class FetchSessionTest {
         assertEquals(1, cacheShard.get(sessionId).orElseThrow().size());
     }
 
+    @Test
+    public void testPartitionBothFetchedAndForgottenIsNotServedWhenSessionIsFull() {
+        FetchSessionCacheShard cacheShard = new FetchSessionCacheShard(10, 1000, Integer.MAX_VALUE, 0);
+        FetchManager fetchManager = new FetchManager(new MockTime(), cacheShard, 2);
+        Uuid fooId = Uuid.randomUuid();
+        Map<Uuid, String> topicNames = Map.of(fooId, "foo");
+        List<TopicIdPartition> foo = partitions(fooId, "foo", 0, 4);
+        int sessionId = createSession(fetchManager, foo.subList(0, 2), topicNames);
+
+        FetchContext context = newContext(fetchManager,
+            createRequest(new FetchMetadata(sessionId, 1), fetchData(foo.subList(2, 4)), foo.subList(3, 4), false,
+                FETCH.latestVersion()),
+            topicNames);
+
+        assertInstanceOf(SessionlessFetchContext.class, context);
+        FetchResponse response = context.updateAndGenerateResponseData(successResponses(context), List.of());
+        assertEquals(foo.subList(0, 3).stream().map(TopicIdPartition::topicPartition).collect(Collectors.toSet()),
+            response.responseData(topicNames, FETCH.latestVersion()).keySet());
+    }
+
     private int createSession(FetchManager fetchManager,
                               List<TopicIdPartition> partitions,
                               Map<Uuid, String> topicNames) {

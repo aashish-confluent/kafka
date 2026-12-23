@@ -29,10 +29,12 @@ import org.apache.kafka.server.metrics.KafkaMetricsGroup;
 
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
@@ -182,6 +184,7 @@ public class FetchSession {
         List<TopicIdPartition> updated = new ArrayList<>();
         List<TopicIdPartition> removed = new ArrayList<>();
         List<TopicIdPartition> notAdded = new ArrayList<>();
+        Set<TopicIdPartition> forgotten = toForget.isEmpty() ? Set.of() : new HashSet<>(toForget);
 
         toForget.forEach(p -> {
             if (!fetchData.containsKey(p) && partitionMap.remove(new CachedPartition(p)))
@@ -197,7 +200,7 @@ public class FetchSession {
             } else if (partitionMap.size() < maxPartitions) {
                 partitionMap.mustAdd(cachedPartitionKey);
                 added.add(topicPart);
-            } else {
+            } else if (!forgotten.contains(topicPart)) {
                 notAdded.add(topicPart);
             }
         });
