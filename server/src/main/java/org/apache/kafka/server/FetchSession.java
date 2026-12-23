@@ -184,14 +184,18 @@ public class FetchSession {
         List<TopicIdPartition> updated = new ArrayList<>();
         List<TopicIdPartition> removed = new ArrayList<>();
         List<TopicIdPartition> notAdded = new ArrayList<>();
-        Set<TopicIdPartition> forgotten = toForget.isEmpty() ? Set.of() : new HashSet<>(toForget);
+        Set<TopicIdPartition> fetchedAndForgotten = new HashSet<>();
 
         toForget.forEach(p -> {
-            if (!fetchData.containsKey(p) && partitionMap.remove(new CachedPartition(p)))
+            if (partitionMap.remove(new CachedPartition(p)))
                 removed.add(p);
+            if (fetchData.containsKey(p))
+                fetchedAndForgotten.add(p);
         });
 
         fetchData.forEach((topicPart, reqData) -> {
+            if (fetchedAndForgotten.contains(topicPart))
+                return;
             CachedPartition cachedPartitionKey = new CachedPartition(topicPart, reqData);
             CachedPartition cachedPart = partitionMap.find(cachedPartitionKey);
             if (cachedPart != null) {
@@ -200,14 +204,9 @@ public class FetchSession {
             } else if (partitionMap.size() < maxPartitions) {
                 partitionMap.mustAdd(cachedPartitionKey);
                 added.add(topicPart);
-            } else if (!forgotten.contains(topicPart)) {
+            } else {
                 notAdded.add(topicPart);
             }
-        });
-
-        toForget.forEach(p -> {
-            if (fetchData.containsKey(p) && partitionMap.remove(new CachedPartition(p)))
-                removed.add(p);
         });
 
         return List.of(added, updated, removed, notAdded);
