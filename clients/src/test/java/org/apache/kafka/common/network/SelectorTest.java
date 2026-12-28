@@ -330,6 +330,22 @@ public class SelectorTest {
     }
 
     @Test
+    public void testLargeMessageSequenceWithMaxReceiveSize() throws Exception {
+        Selector defaultSelector = selector;
+        try (Metrics boundedMetrics = new Metrics()) {
+            selector = new Selector(1024 * 1024, CONNECTION_MAX_IDLE_MS, boundedMetrics, time, METRIC_GROUP, Map.of(), true, channelBuilder, new LogContext());
+            try {
+                String node = "0";
+                connect(node, new InetSocketAddress("localhost", server.port));
+                sendAndReceive(node, TestUtils.randomString(512 * 1024), 0, 50);
+            } finally {
+                selector.close();
+                selector = defaultSelector;
+            }
+        }
+    }
+
+    @Test
     public void testEmptyRequest() throws Exception {
         String node = "0";
         blockingConnect(node);

@@ -27,7 +27,8 @@ import java.nio.ByteBuffer;
 import java.nio.channels.ScatteringByteChannel;
 
 /**
- * A size delimited Receive that consists of a 4 byte network-ordered size N followed by N bytes of content
+ * A size delimited Receive that consists of a 4 byte network-ordered size N followed by N bytes of content.
+ * When the receive has a maximum size and no memory pool, the buffer starts small and doubles as bytes arrive.
  */
 public class NetworkReceive implements Receive {
 
@@ -35,11 +36,13 @@ public class NetworkReceive implements Receive {
     public static final int UNLIMITED = -1;
     private static final Logger log = LoggerFactory.getLogger(NetworkReceive.class);
     private static final ByteBuffer EMPTY_BUFFER = ByteBuffer.allocate(0);
+    static final int INITIAL_BUFFER_SIZE = 4 * 1024;
 
     private final String source;
     private final ByteBuffer size;
     private final int maxSize;
     private final MemoryPool memoryPool;
+    private final boolean incrementalAllocation;
     private int requestedBufferSize = -1;
     private ByteBuffer buffer;
 
@@ -63,6 +66,7 @@ public class NetworkReceive implements Receive {
         this.buffer = null;
         this.maxSize = maxSize;
         this.memoryPool = memoryPool;
+        this.incrementalAllocation = maxSize != UNLIMITED && memoryPool == MemoryPool.NONE;
     }
 
     public NetworkReceive() {
@@ -76,7 +80,18 @@ public class NetworkReceive implements Receive {
 
     @Override
     public boolean complete() {
-        return !size.hasRemaining() && buffer != null && !buffer.hasRemaining();
+        return !size.hasRemaining() && buffer != null && !buffer.hasRemaining() && !canGrow();
+    }
+
+    private boolean canGrow() {
+        return incrementalAllocation && buffer.capacity() < requestedBufferSize;
+    }
+
+    private void growBuffer() {
+        ByteBuffer grown = ByteBuffer.allocate((int) Math.min(requestedBufferSize, 2L * buffer.capacity()));
+        buffer.flip();
+        grown.put(buffer);
+        buffer = grown;
     }
 
     public long readFrom(ScatteringByteChannel channel) throws IOException {
@@ -100,18 +115,29 @@ public class NetworkReceive implements Receive {
             }
         }
         if (buffer == null && requestedBufferSize != -1) { // we know the size we want but haven't been able to allocate it yet
-            buffer = memoryPool.tryAllocate(requestedBufferSize);
+            int initialSize = incrementalAllocation ? Math.min(requestedBufferSize, INITIAL_BUFFER_SIZE) : requestedBufferSize;
+            buffer = memoryPool.tryAllocate(initialSize);
             if (buffer == null)
-                log.trace("Broker low on memory - could not allocate buffer of size {} for source {}", requestedBufferSize, source);
+                log.trace("Broker low on memory - could not allocate buffer of size {} for source {}", initialSize, source);
         }
-        if (buffer != null) {
+        if (buffer != null)
+            read += readPayload(channel);
+
+        return read;
+    }
+
+    private int readPayload(ScatteringByteChannel channel) throws IOException {
+        int read = 0;
+        while (true) {
+            if (!buffer.hasRemaining() && canGrow())
+                growBuffer();
             int bytesRead = channel.read(buffer);
             if (bytesRead < 0)
                 throw new EOFException();
             read += bytesRead;
+            if (bytesRead == 0 || buffer.hasRemaining() || !canGrow())
+                return read;
         }
-
-        return read;
     }
 
     @Override
