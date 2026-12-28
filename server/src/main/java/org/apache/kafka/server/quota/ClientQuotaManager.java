@@ -37,6 +37,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -44,6 +45,8 @@ import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.DelayQueue;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
 import java.util.function.Consumer;
 
@@ -61,6 +64,10 @@ public class ClientQuotaManager {
     // Purge sensors after 1 hour of inactivity
     private static final int INACTIVE_SENSOR_EXPIRATION_TIME_SECONDS = 3600;
     private static final String DEFAULT_NAME = "<default>";
+    static final int MAX_CLIENT_ID_SENSORS_PER_USER = 10_000;
+    static final int MAX_CLIENT_ID_SENSOR_LENGTH = 255;
+    private static final long CLIENT_ID_SENSOR_PRUNE_INTERVAL_MS = TimeUnit.SECONDS.toMillis(30);
+    private static final long CLIENT_ID_SENSOR_OVERFLOW_WARN_INTERVAL_MS = TimeUnit.SECONDS.toMillis(INACTIVE_SENSOR_EXPIRATION_TIME_SECONDS);
 
     public record UserEntity(String sanitizedUser) implements ClientQuotaEntity.ConfigEntity {
 
@@ -182,6 +189,10 @@ public class ClientQuotaManager {
 
     private final ReentrantReadWriteLock lock = new ReentrantReadWriteLock();
     private final SensorAccess sensorAccessor;
+    private final ConcurrentHashMap<String, Map<String, ClientIdSensor>> clientIdSensorsByUser = new ConcurrentHashMap<>();
+    private final ReentrantLock clientIdSensorPruneLock = new ReentrantLock();
+    private volatile long lastClientIdSensorPruneMs;
+    private final AtomicLong lastClientIdSensorOverflowWarnMs = new AtomicLong(-1);
     private final ClientQuotaCallback quotaCallback;
     private final ClientQuotaType clientQuotaType;
 
@@ -445,7 +456,7 @@ public class ClientQuotaManager {
      */
     public ClientSensors getOrCreateQuotaSensors(Session session, String clientId) {
         var metricTags = quotaCallback instanceof DefaultQuotaCallback defaultCallback
-                ? defaultCallback.quotaMetricTags(session.sanitizedUser, clientId)
+                ? maybeOverflowClientId(session, defaultCallback, defaultCallback.quotaMetricTags(session.sanitizedUser, clientId))
                 : quotaCallback.quotaMetricTags(clientQuotaType, session.principal, clientId);
         var sensors = new ClientSensors(
                 metricTags,
@@ -466,6 +477,69 @@ public class ClientQuotaManager {
         }
 
         return sensors;
+    }
+
+    private Map<String, String> maybeOverflowClientId(Session session,
+                                                      DefaultQuotaCallback defaultCallback,
+                                                      Map<String, String> metricTags) {
+        String clientIdTag = metricTags.get(CLIENT_ID_TAG);
+        if (clientIdTag == null || clientIdTag.isEmpty()) return metricTags;
+        boolean withinLength = clientIdTag.length() <= MAX_CLIENT_ID_SENSOR_LENGTH;
+        String sensorName = withinLength ? getQuotaSensorName(metricTags) : null;
+        if (withinLength && metrics.getSensor(sensorName) != null) return metricTags;
+        if (defaultCallback.hasClientIdQuota(session.sanitizedUser, clientIdTag)) return metricTags;
+        if (withinLength && admitClientIdSensor(session.sanitizedUser, clientIdTag, sensorName)) return metricTags;
+
+        maybeWarnClientIdSensorOverflow(session);
+        var overflowTags = new LinkedHashMap<>(metricTags);
+        overflowTags.put(CLIENT_ID_TAG, "");
+        return overflowTags;
+    }
+
+    private record ClientIdSensor(String sensorName, long admittedMs) { }
+
+    private boolean admitClientIdSensor(String sanitizedUser, String clientId, String sensorName) {
+        maybePruneClientIdSensors();
+        long nowMs = time.milliseconds();
+        boolean[] admitted = new boolean[1];
+        clientIdSensorsByUser.compute(sanitizedUser, (user, sensors) -> {
+            var clientIdSensors = sensors != null ? sensors : new HashMap<String, ClientIdSensor>();
+            if (clientIdSensors.size() < MAX_CLIENT_ID_SENSORS_PER_USER || clientIdSensors.containsKey(clientId)) {
+                clientIdSensors.put(clientId, new ClientIdSensor(sensorName, nowMs));
+                admitted[0] = true;
+            }
+            return clientIdSensors.isEmpty() ? null : clientIdSensors;
+        });
+        return admitted[0];
+    }
+
+    private void maybePruneClientIdSensors() {
+        long nowMs = time.milliseconds();
+        if (nowMs - lastClientIdSensorPruneMs < CLIENT_ID_SENSOR_PRUNE_INTERVAL_MS || !clientIdSensorPruneLock.tryLock()) return;
+        try {
+            if (nowMs - lastClientIdSensorPruneMs < CLIENT_ID_SENSOR_PRUNE_INTERVAL_MS) return;
+            lastClientIdSensorPruneMs = nowMs;
+            for (String user : clientIdSensorsByUser.keySet()) {
+                clientIdSensorsByUser.computeIfPresent(user, (u, clientIdSensors) -> {
+                    clientIdSensors.values().removeIf(sensor -> nowMs - sensor.admittedMs() >= CLIENT_ID_SENSOR_PRUNE_INTERVAL_MS
+                            && metrics.getSensor(sensor.sensorName()) == null);
+                    return clientIdSensors.isEmpty() ? null : clientIdSensors;
+                });
+            }
+        } finally {
+            clientIdSensorPruneLock.unlock();
+        }
+    }
+
+    private void maybeWarnClientIdSensorOverflow(Session session) {
+        long nowMs = time.milliseconds();
+        long lastWarnMs = lastClientIdSensorOverflowWarnMs.get();
+        if ((lastWarnMs < 0 || nowMs - lastWarnMs >= CLIENT_ID_SENSOR_OVERFLOW_WARN_INTERVAL_MS)
+                && lastClientIdSensorOverflowWarnMs.compareAndSet(lastWarnMs, nowMs)) {
+            LOG.warn("User principal {} uses more than {} client ids, or a client id longer than {} characters, for {} quotas. " +
+                    "Requests from these client ids are recorded without a client id, so client-id quotas do not apply to them.",
+                    session.principal, MAX_CLIENT_ID_SENSORS_PER_USER, MAX_CLIENT_ID_SENSOR_LENGTH, quotaType);
+        }
     }
 
     protected void registerQuotaMetrics(Map<String, String> metricTags, Sensor sensor) {
@@ -816,6 +890,13 @@ public class ClientQuotaManager {
 
         public java.util.Set<ClientQuotaEntity> getActiveQuotasEntities() {
             return overriddenQuotas.keySet();
+        }
+
+        boolean hasClientIdQuota(String sanitizedUser, String clientId) {
+            var clientIdEntity = new ClientIdEntity(clientId);
+            return overriddenQuotas.containsKey(new KafkaQuotaEntity(null, clientIdEntity))
+                    || overriddenQuotas.containsKey(new KafkaQuotaEntity(DEFAULT_USER_ENTITY, clientIdEntity))
+                    || (!sanitizedUser.isEmpty() && overriddenQuotas.containsKey(new KafkaQuotaEntity(new UserEntity(sanitizedUser), clientIdEntity)));
         }
 
         public Map<String, String> quotaMetricTags(String sanitizedUser, String clientId) {

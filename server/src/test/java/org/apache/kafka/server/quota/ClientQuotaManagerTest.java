@@ -217,6 +217,58 @@ public class ClientQuotaManagerTest extends BaseClientQuotaManagerTest {
     }
 
     @Test
+    public void testClientIdSensorsPerUserAreLimited() {
+        withQuotaManager(QuotaType.PRODUCE, clientQuotaManager -> {
+            clientQuotaManager.updateQuota(Optional.empty(), Optional.of(ClientQuotaManager.DEFAULT_USER_CLIENT_ID), Optional.of(new Quota(1000, true)));
+            clientQuotaManager.updateQuota(Optional.empty(), Optional.of(new ClientQuotaManager.ClientIdEntity("configured")), Optional.of(new Quota(2000, true)));
+            Session session = buildSession("userA");
+            assertEquals("", clientIdTag(clientQuotaManager, session, "x".repeat(ClientQuotaManager.MAX_CLIENT_ID_SENSOR_LENGTH + 1)));
+            fillClientIdSensors(clientQuotaManager, session);
+
+            assertEquals("", clientIdTag(clientQuotaManager, session, "new-client"));
+            assertEquals("client-0", clientIdTag(clientQuotaManager, session, "client-0"));
+            assertEquals("configured", clientIdTag(clientQuotaManager, session, "configured"));
+            assertEquals("new-client", clientIdTag(clientQuotaManager, buildSession("userB"), "new-client"));
+            assertEquals(0, maybeRecord(clientQuotaManager, "userA", "another-client", 1_000_000));
+            assertTrue(maybeRecord(clientQuotaManager, "userA", "client-0", 1_000_000) > 0);
+
+            clientQuotaManager.updateQuota(Optional.empty(), Optional.of(ClientQuotaManager.DEFAULT_USER_CLIENT_ID), Optional.of(new Quota(500, true)));
+            assertEquals(0, maybeRecord(clientQuotaManager, "userA", "another-client", 1_000_000));
+
+            clientQuotaManager.updateQuota(Optional.of(ClientQuotaManager.DEFAULT_USER_ENTITY), Optional.of(ClientQuotaManager.DEFAULT_USER_CLIENT_ID), Optional.of(new Quota(1000, true)));
+            assertEquals("client-1", clientIdTag(clientQuotaManager, session, "client-1"));
+
+            assertEquals("", clientIdTag(clientQuotaManager, session, "newer-client"));
+            metrics.removeSensor(clientQuotaManager.getOrCreateQuotaSensors(session, "client-2").quotaSensor().name());
+            time.sleep(30_000);
+            assertEquals("newer-client", clientIdTag(clientQuotaManager, session, "newer-client"));
+        });
+    }
+
+    @Test
+    public void testClientIdSensorOverflowUsesUserQuota() {
+        withQuotaManager(QuotaType.PRODUCE, clientQuotaManager -> {
+            clientQuotaManager.updateQuota(Optional.of(ClientQuotaManager.DEFAULT_USER_ENTITY), Optional.empty(), Optional.of(new Quota(1000, true)));
+            clientQuotaManager.updateQuota(Optional.of(ClientQuotaManager.DEFAULT_USER_ENTITY), Optional.of(ClientQuotaManager.DEFAULT_USER_CLIENT_ID), Optional.of(new Quota(2000, true)));
+            Session session = buildSession("userA");
+            fillClientIdSensors(clientQuotaManager, session);
+
+            assertEquals("", clientIdTag(clientQuotaManager, session, "new-client"));
+            assertTrue(maybeRecord(clientQuotaManager, "userA", "new-client", 1_000_000) > 0);
+        });
+    }
+
+    private void fillClientIdSensors(ClientQuotaManager clientQuotaManager, Session session) {
+        for (int i = 0; i < ClientQuotaManager.MAX_CLIENT_ID_SENSORS_PER_USER; i++) {
+            clientQuotaManager.getOrCreateQuotaSensors(session, "client-" + i);
+        }
+    }
+
+    private String clientIdTag(ClientQuotaManager clientQuotaManager, Session session, String clientId) {
+        return clientQuotaManager.getOrCreateQuotaSensors(session, clientId).metricTags().get(ClientQuotaManager.CLIENT_ID_TAG);
+    }
+
+    @Test
     public void testSetAndRemoveUserClientQuota() {
         // quotaTypesEnabled will be QuotaTypes.NoQuotas initially
         withQuotaManager(QuotaType.PRODUCE, clientQuotaManager -> {
