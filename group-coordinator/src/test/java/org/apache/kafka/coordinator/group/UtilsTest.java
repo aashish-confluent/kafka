@@ -32,6 +32,7 @@ import org.junit.jupiter.params.provider.MethodSource;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.time.Duration;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -44,6 +45,7 @@ import static org.apache.kafka.coordinator.group.AssignmentTestUtil.mkTopicAssig
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 public class UtilsTest {
@@ -354,5 +356,10 @@ public class UtilsTest {
             assertFalse(numEntries <= (int) ((capacity - 1) * 0.75f),
                 "Capacity " + capacity + " for " + numEntries + " elements is oversized");
         }
+    }
+
+    @Test
+    public void testThrowIfRegularExpressionIsInvalidWithCaseInsensitiveRegex() {
+        assertTimeoutPreemptively(Duration.ofSeconds(10), () -> Utils.throwIfRegularExpressionIsInvalid("(?i)\u1c80"));
     }
 }
