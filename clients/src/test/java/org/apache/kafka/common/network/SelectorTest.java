@@ -57,6 +57,7 @@ import java.util.Random;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
@@ -72,9 +73,11 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.atLeastOnce;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockConstruction;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -795,6 +798,90 @@ public class SelectorTest {
         verify(kafkaChannel).close();
         verify(selectionKey).cancel();
         socket.close();
+    }
+
+    @Test
+    public void testPendingConnectIsNotDisconnected() throws Exception {
+        KafkaChannel kafkaChannel = mock(KafkaChannel.class);
+        when(kafkaChannel.id()).thenReturn("1");
+        when(kafkaChannel.finishConnect()).thenReturn(false);
+
+        SelectionKey selectionKey = mock(SelectionKey.class);
+        when(kafkaChannel.selectionKey()).thenReturn(selectionKey);
+        when(selectionKey.isConnectable()).thenReturn(true);
+        when(selectionKey.attachment()).thenReturn(kafkaChannel);
+
+        selector.pollSelectionKeys(Set.of(selectionKey), false, System.nanoTime());
+
+        verify(kafkaChannel).finishConnect();
+        assertFalse(selector.connected().contains(kafkaChannel.id()));
+        assertFalse(selector.disconnected().containsKey(kafkaChannel.id()));
+        verify(kafkaChannel, never()).disconnect();
+        verify(kafkaChannel, never()).close();
+    }
+
+    @Test
+    public void testImmediatelyConnectedChannelsClosedWhilePolling() throws Exception {
+        Set<SelectionKey> immediatelyConnectedKeys = TestUtils.fieldValue(selector, Selector.class, "immediatelyConnectedKeys");
+        try (SocketChannel socket = SocketChannel.open()) {
+            for (String id : List.of("1", "2")) {
+                SelectionKey selectionKey = mockChannelKey(id, socket);
+                KafkaChannel channel = (KafkaChannel) selectionKey.attachment();
+                doThrow(new IOException()).when(channel).finishConnect();
+                immediatelyConnectedKeys.add(selectionKey);
+            }
+
+            selector.poll(0);
+
+            assertTrue(selector.disconnected().containsKey("1"));
+            assertTrue(selector.disconnected().containsKey("2"));
+            assertTrue(immediatelyConnectedKeys.isEmpty());
+        }
+    }
+
+    @Test
+    public void testBufferedReadKeysRetainedAfterError() throws Exception {
+        Set<SelectionKey> keysWithBufferedRead = TestUtils.fieldValue(selector, Selector.class, "keysWithBufferedRead");
+        AtomicReference<SelectionKey> failedKey = new AtomicReference<>();
+        Set<SelectionKey> keys = new HashSet<>();
+        try (SocketChannel socket = SocketChannel.open()) {
+            for (String id : List.of("1", "2")) {
+                SelectionKey selectionKey = mockChannelKey(id, socket);
+                KafkaChannel channel = (KafkaChannel) selectionKey.attachment();
+                when(selectionKey.isValid()).thenReturn(true);
+                when(channel.hasBytesBuffered()).thenReturn(true);
+                doAnswer(invocation -> {
+                    if (failedKey.compareAndSet(null, selectionKey))
+                        throw new OutOfMemoryError("injected by test");
+                    return null;
+                }).when(channel).prepare();
+                keysWithBufferedRead.add(selectionKey);
+                keys.add(selectionKey);
+            }
+
+            assertThrows(OutOfMemoryError.class, () -> selector.poll(0));
+
+            keys.remove(failedKey.get());
+            SelectionKey notPolled = keys.iterator().next();
+            Set<SelectionKey> retained = TestUtils.fieldValue(selector, Selector.class, "keysWithBufferedRead");
+            assertTrue(retained.contains(notPolled), "a channel with buffered data that was not polled was dropped");
+            retained.clear();
+            TestUtils.<Set<KafkaChannel>>fieldValue(selector, Selector.class, "channelsFailedWithError").clear();
+        }
+    }
+
+    private static SelectionKey mockChannelKey(String id, SocketChannel socket) {
+        KafkaChannel kafkaChannel = mock(KafkaChannel.class);
+        when(kafkaChannel.id()).thenReturn(id);
+        when(kafkaChannel.socketDescription()).thenReturn("");
+        when(kafkaChannel.state()).thenReturn(ChannelState.NOT_CONNECTED);
+        when(kafkaChannel.isConnected()).thenReturn(true);
+        when(kafkaChannel.ready()).thenReturn(false);
+        SelectionKey selectionKey = mock(SelectionKey.class);
+        when(kafkaChannel.selectionKey()).thenReturn(selectionKey);
+        when(selectionKey.channel()).thenReturn(socket);
+        when(selectionKey.attachment()).thenReturn(kafkaChannel);
+        return selectionKey;
     }
 
     @Test

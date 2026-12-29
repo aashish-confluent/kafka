@@ -58,7 +58,7 @@ import java.nio.channels.{SelectionKey, SocketChannel}
 import java.nio.charset.StandardCharsets
 import java.security.cert.X509Certificate
 import java.util
-import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.{AtomicBoolean, AtomicInteger}
 import java.util.concurrent._
 import java.util.{Optional, Properties, Random}
 import javax.net.ssl._
@@ -1724,6 +1724,30 @@ class SocketServerTest {
   }
 
   /**
+   * An Error other than OutOfMemoryError from [[Selector.poll]] must not drop the requests completed in that poll.
+   */
+  @Test
+  def pollErrorStillProcessesCompletedReceives(): Unit = {
+    shutdownServerAndMetrics(server)
+    withTestableServer (testWithServer = { testableServer =>
+      val (socket, _) = connectAndProcessRequest(testableServer)
+      val testableSelector = testableServer.testableSelector
+      val failed = new AtomicBoolean()
+      testableSelector.afterCountCallback = { operation =>
+        if (operation == SelectorOperation.Poll && !testableSelector.completedReceives.isEmpty && failed.compareAndSet(false, true))
+          testableSelector.addFailure(SelectorOperation.Poll, Some(new StackOverflowError("Test error during poll")))
+      }
+
+      sendRequest(socket, producerRequestBytes())
+      val request = receiveRequest(testableServer.dataPlaneRequestChannel)
+      assertTrue(failed.get, "The poll that completed the request did not fail")
+      processRequest(testableServer.dataPlaneRequestChannel, request)
+
+      assertProcessorHealthy(testableServer, Seq(socket))
+    })
+  }
+
+  /**
    * Tests handling of `ControlThrowable`. Verifies that the selector is closed.
    */
   @Test
@@ -2271,6 +2295,7 @@ class SocketServerTest {
     @volatile var minWakeupCount = 0
     @volatile var pollTimeoutOverride: Option[Long] = None
     @volatile var pollCallback: () => Unit = () => {}
+    @volatile var afterCountCallback: SelectorOperation => Unit = _ => {}
 
     def addFailure(operation: SelectorOperation, exception: Option[Throwable] = None): Unit = {
       failures += operation ->
@@ -2279,6 +2304,7 @@ class SocketServerTest {
 
     private def onOperation(operation: SelectorOperation, connectionId: Option[String], onFailure: => Unit): Unit = {
       operationCounts(operation) += 1
+      afterCountCallback(operation)
       failures.remove(operation).foreach { e =>
         connectionId.foreach(allFailedChannels.add)
         onFailure

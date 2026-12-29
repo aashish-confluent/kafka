@@ -319,6 +319,9 @@ public class SslTransportLayer implements TransportLayer {
             throw renegotiationException();
         if (state == State.CLOSING)
             throw closingException();
+        // A RuntimeException or Error left the SSLEngine in an unknown state, so it must not be used again
+        if (state == State.HANDSHAKE_FAILED && handshakeException == null)
+            throw new IllegalStateException("Channel " + channelId + " cannot continue its SSL handshake after an unexpected error");
 
         int read = 0;
         boolean readable = key.isReadable();
@@ -351,6 +354,9 @@ public class SslTransportLayer implements TransportLayer {
             }
 
             // If we get here, this is not a handshake failure, throw the original IOException
+            throw e;
+        } catch (RuntimeException | Error e) {
+            markHandshakeFailed();
             throw e;
         }
 
@@ -478,10 +484,25 @@ public class SslTransportLayer implements TransportLayer {
     private boolean runDelegatedTasks() {
         boolean ranTask = false;
         for (Runnable task = delegatedTask(); task != null; task = delegatedTask()) {
-            task.run();
+            try {
+                task.run();
+            } catch (Throwable t) {
+                markHandshakeFailed();
+                throw t;
+            }
             ranTask = true;
         }
         return ranTask;
+    }
+
+    /**
+     * Stops the SSLEngine from being used again after the handshake or one of its delegated tasks threw a RuntimeException
+     * or an Error, which leaves the engine in an unknown state. A failure while processing post-handshake messages, such as
+     * a TLS 1.3 key update, also moves the state to HANDSHAKE_FAILED, as it does when such a message cannot be unwrapped.
+     */
+    private void markHandshakeFailed() {
+        state = State.HANDSHAKE_FAILED;
+        sslEngine.closeOutbound();
     }
 
     /**

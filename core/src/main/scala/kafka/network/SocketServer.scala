@@ -980,6 +980,9 @@ private[kafka] class Processor(
         // The exception is not re-thrown and any completed sends/receives/connections/disconnections
         // from this poll will be processed.
         error(s"Processor $id poll failed", e)
+      case e: Throwable =>
+        // Unless it is fatal, the completed sends/receives/connections/disconnections from this poll are still processed
+        processException(s"Processor $id poll failed", e)
     }
   }
 

@@ -117,6 +117,7 @@ public class Selector implements Selectable, AutoCloseable {
     private final Map<String, ChannelState> disconnected;
     private final List<String> connected;
     private final List<String> failedSends;
+    private final Set<KafkaChannel> channelsFailedWithError;
     private final Time time;
     private final SelectorMetrics sensors;
     private final ChannelBuilder channelBuilder;
@@ -177,6 +178,7 @@ public class Selector implements Selectable, AutoCloseable {
         this.connected = new ArrayList<>();
         this.disconnected = new HashMap<>();
         this.failedSends = new ArrayList<>();
+        this.channelsFailedWithError = new HashSet<>();
         this.log = logContext.logger(Selector.class);
         this.sensors = new SelectorMetrics(metrics, metricGrpPrefix, metricTags, metricsPerConnection);
         this.channelBuilder = channelBuilder;
@@ -458,11 +460,12 @@ public class Selector implements Selectable, AutoCloseable {
             throw new IllegalArgumentException("timeout should be >= 0");
 
         boolean madeReadProgressLastCall = madeReadProgressLastPoll;
+        boolean hasChannelsFailedWithError = !channelsFailedWithError.isEmpty();
         clear();
 
         boolean dataInBuffers = !keysWithBufferedRead.isEmpty();
 
-        if (!immediatelyConnectedKeys.isEmpty() || (madeReadProgressLastCall && dataInBuffers))
+        if (!immediatelyConnectedKeys.isEmpty() || (madeReadProgressLastCall && dataInBuffers) || hasChannelsFailedWithError)
             timeout = 0;
 
         if (!memoryPool.isOutOfMemory() && outOfMemory) {
@@ -485,21 +488,31 @@ public class Selector implements Selectable, AutoCloseable {
         if (numReadyKeys > 0 || !immediatelyConnectedKeys.isEmpty() || dataInBuffers) {
             Set<SelectionKey> readyKeys = this.nioSelector.selectedKeys();
 
-            // Poll from channels that have buffered data (but nothing more from the underlying socket)
-            if (dataInBuffers) {
-                keysWithBufferedRead.removeAll(readyKeys); //so no channel gets polled twice
-                Set<SelectionKey> toPoll = keysWithBufferedRead;
-                keysWithBufferedRead = new HashSet<>(); //poll() calls will repopulate if needed
-                pollSelectionKeys(toPoll, false, endSelect);
+            try {
+                // Poll from channels that have buffered data (but nothing more from the underlying socket)
+                if (dataInBuffers) {
+                    keysWithBufferedRead.removeAll(readyKeys); //so no channel gets polled twice
+                    Set<SelectionKey> toPoll = keysWithBufferedRead;
+                    keysWithBufferedRead = new HashSet<>(); //poll() calls will repopulate if needed
+                    try {
+                        pollSelectionKeys(toPoll, false, endSelect);
+                    } catch (Throwable t) {
+                        retainBufferedReadKeys(toPoll);
+                        throw t;
+                    }
+                }
+
+                // Poll from channels where the underlying socket has more data
+                pollSelectionKeys(readyKeys, false, endSelect);
+            } finally {
+                // Clear all selected keys so that they are excluded from the ready count for the next select
+                readyKeys.clear();
             }
 
-            // Poll from channels where the underlying socket has more data
-            pollSelectionKeys(readyKeys, false, endSelect);
-            // Clear all selected keys so that they are excluded from the ready count for the next select
-            readyKeys.clear();
-
-            pollSelectionKeys(immediatelyConnectedKeys, true, endSelect);
-            immediatelyConnectedKeys.clear();
+            if (!immediatelyConnectedKeys.isEmpty()) {
+                pollSelectionKeys(new HashSet<>(immediatelyConnectedKeys), true, endSelect);
+                immediatelyConnectedKeys.clear();
+            }
         } else {
             madeReadProgressLastPoll = true; //no work is also "progress"
         }
@@ -537,120 +550,128 @@ public class Selector implements Selectable, AutoCloseable {
                 idleExpiryManager.update(nodeId, currentTimeNanos);
 
             try {
-                /* complete any connections that have finished their handshake (either normally or immediately) */
-                if (isImmediatelyConnected || key.isConnectable()) {
-                    if (channel.finishConnect()) {
-                        this.connected.add(nodeId);
-                        this.sensors.connectionCreated.record();
-
-                        SocketChannel socketChannel = (SocketChannel) key.channel();
-                        log.debug("Created socket with SO_RCVBUF = {}, SO_SNDBUF = {}, SO_TIMEOUT = {} to node {}",
-                                socketChannel.socket().getReceiveBufferSize(),
-                                socketChannel.socket().getSendBufferSize(),
-                                socketChannel.socket().getSoTimeout(),
-                                nodeId);
-                    } else {
-                        continue;
-                    }
-                }
-
-                /* if channel is not ready finish prepare */
-                if (channel.isConnected() && !channel.ready()) {
-                    channel.prepare();
-                    if (channel.ready()) {
-                        long readyTimeMs = time.milliseconds();
-                        boolean isReauthentication = channel.successfulAuthentications() > 1;
-                        if (isReauthentication) {
-                            sensors.successfulReauthentication.record(1.0, readyTimeMs);
-                            channel.maybeAddWriteInterestAfterReauth();
-                            if (channel.reauthenticationLatencyMs() == null)
-                                log.warn(
-                                    "Should never happen: re-authentication latency for a re-authenticated channel was null; continuing...");
-                            else
-                                sensors.reauthenticationLatency
-                                    .record(channel.reauthenticationLatencyMs().doubleValue(), readyTimeMs);
-                        } else {
-                            sensors.successfulAuthentication.record(1.0, readyTimeMs);
-                            if (!channel.connectedClientSupportsReauthentication())
-                                sensors.successfulAuthenticationNoReauth.record(1.0, readyTimeMs);
-                        }
-                        log.debug("Successfully {}authenticated with {}", isReauthentication ?
-                            "re-" : "", channel.socketDescription());
-                    }
-                }
-                if (channel.ready() && channel.state() == ChannelState.NOT_CONNECTED)
-                    channel.state(ChannelState.READY);
-                Optional<NetworkReceive> responseReceivedDuringReauthentication = channel.pollResponseReceivedDuringReauthentication();
-                responseReceivedDuringReauthentication.ifPresent(receive -> {
-                    long currentTimeMs = time.milliseconds();
-                    addToCompletedReceives(channel, receive, currentTimeMs);
-                });
-
-                //if channel is ready and has bytes to read from socket or buffer, and has no
-                //previous completed receive then read from it
-                if (channel.ready() && (key.isReadable() || channel.hasBytesBuffered()) && !hasCompletedReceive(channel)
-                        && !explicitlyMutedChannels.contains(channel)) {
-                    attemptRead(channel);
-                }
-
-                if (channel.hasBytesBuffered() && !explicitlyMutedChannels.contains(channel)) {
-                    //this channel has bytes enqueued in intermediary buffers that we could not read
-                    //(possibly because no memory). it may be the case that the underlying socket will
-                    //not come up in the next poll() and so we need to remember this channel for the
-                    //next poll call otherwise data may be stuck in said buffers forever. If we attempt
-                    //to process buffered data and no progress is made, the channel buffered status is
-                    //cleared to avoid the overhead of checking every time. A channel that has received an
-                    //end of stream (e.g. a TLS close_notify) stays buffered until a read reports it.
-                    keysWithBufferedRead.add(key);
-                }
-
-                /* if channel is ready write to any sockets that have space in their buffer and for which we have data */
-
-                long nowNanos = channelStartTimeNanos != 0 ? channelStartTimeNanos : currentTimeNanos;
                 try {
-                    attemptWrite(key, channel, nowNanos);
-                } catch (Exception e) {
-                    sendFailed = true;
-                    throw e;
-                }
+                    /* complete any connections that have finished their handshake (either normally or immediately) */
+                    if (isImmediatelyConnected || key.isConnectable()) {
+                        if (channel.finishConnect()) {
+                            this.connected.add(nodeId);
+                            this.sensors.connectionCreated.record();
 
-                /* cancel any defunct sockets */
-                if (!key.isValid())
-                    close(channel, CloseMode.GRACEFUL);
-
-            } catch (Exception e) {
-                String desc = String.format("%s (channelId=%s)", channel.socketDescription(), channel.id());
-                // Its authentication already failed and was counted, and it keeps the close that was delayed then
-                boolean closeDelayed = delayedClosingChannels != null && delayedClosingChannels.containsKey(channel.id());
-                if (e instanceof IOException) {
-                    log.debug("Connection with {} disconnected", desc, e);
-                } else if (e instanceof AuthenticationException) {
-                    if (closeDelayed) {
-                        log.debug("Ignoring another authentication failure from {} while its close is delayed", desc, e);
-                    } else {
-                        boolean isReauthentication = channel.successfulAuthentications() > 0;
-                        if (isReauthentication)
-                            sensors.failedReauthentication.record();
-                        else
-                            sensors.failedAuthentication.record();
-                        String exceptionMessage = e.getMessage();
-                        if (e instanceof DelayedResponseAuthenticationException)
-                            exceptionMessage = e.getCause().getMessage();
-                        log.info("Failed {}authentication with {} ({})", isReauthentication ? "re-" : "",
-                            desc, exceptionMessage);
+                            SocketChannel socketChannel = (SocketChannel) key.channel();
+                            log.debug("Created socket with SO_RCVBUF = {}, SO_SNDBUF = {}, SO_TIMEOUT = {} to node {}",
+                                    socketChannel.socket().getReceiveBufferSize(),
+                                    socketChannel.socket().getSendBufferSize(),
+                                    socketChannel.socket().getSoTimeout(),
+                                    nodeId);
+                        } else {
+                            continue;
+                        }
                     }
-                } else {
-                    log.warn("Unexpected error from {}; closing connection", desc, e);
-                }
 
-                if (e instanceof DelayedResponseAuthenticationException) {
-                    if (!closeDelayed)
-                        maybeDelayCloseOnAuthenticationFailure(channel);
-                } else {
-                    close(channel, sendFailed ? CloseMode.NOTIFY_ONLY : CloseMode.GRACEFUL);
+                    /* if channel is not ready finish prepare */
+                    if (channel.isConnected() && !channel.ready()) {
+                        channel.prepare();
+                        if (channel.ready()) {
+                            long readyTimeMs = time.milliseconds();
+                            boolean isReauthentication = channel.successfulAuthentications() > 1;
+                            if (isReauthentication) {
+                                sensors.successfulReauthentication.record(1.0, readyTimeMs);
+                                channel.maybeAddWriteInterestAfterReauth();
+                                if (channel.reauthenticationLatencyMs() == null)
+                                    log.warn(
+                                        "Should never happen: re-authentication latency for a re-authenticated channel was null; continuing...");
+                                else
+                                    sensors.reauthenticationLatency
+                                        .record(channel.reauthenticationLatencyMs().doubleValue(), readyTimeMs);
+                            } else {
+                                sensors.successfulAuthentication.record(1.0, readyTimeMs);
+                                if (!channel.connectedClientSupportsReauthentication())
+                                    sensors.successfulAuthenticationNoReauth.record(1.0, readyTimeMs);
+                            }
+                            log.debug("Successfully {}authenticated with {}", isReauthentication ?
+                                "re-" : "", channel.socketDescription());
+                        }
+                    }
+                    if (channel.ready() && channel.state() == ChannelState.NOT_CONNECTED)
+                        channel.state(ChannelState.READY);
+                    Optional<NetworkReceive> responseReceivedDuringReauthentication = channel.pollResponseReceivedDuringReauthentication();
+                    responseReceivedDuringReauthentication.ifPresent(receive -> {
+                        long currentTimeMs = time.milliseconds();
+                        addToCompletedReceives(channel, receive, currentTimeMs);
+                    });
+
+                    //if channel is ready and has bytes to read from socket or buffer, and has no
+                    //previous completed receive then read from it
+                    if (channel.ready() && (key.isReadable() || channel.hasBytesBuffered()) && !hasCompletedReceive(channel)
+                            && !explicitlyMutedChannels.contains(channel)) {
+                        attemptRead(channel);
+                    }
+
+                    if (channel.hasBytesBuffered() && !explicitlyMutedChannels.contains(channel)) {
+                        //this channel has bytes enqueued in intermediary buffers that we could not read
+                        //(possibly because no memory). it may be the case that the underlying socket will
+                        //not come up in the next poll() and so we need to remember this channel for the
+                        //next poll call otherwise data may be stuck in said buffers forever. If we attempt
+                        //to process buffered data and no progress is made, the channel buffered status is
+                        //cleared to avoid the overhead of checking every time. A channel that has received an
+                        //end of stream (e.g. a TLS close_notify) stays buffered until a read reports it.
+                        keysWithBufferedRead.add(key);
+                    }
+
+                    /* if channel is ready write to any sockets that have space in their buffer and for which we have data */
+
+                    long nowNanos = channelStartTimeNanos != 0 ? channelStartTimeNanos : currentTimeNanos;
+                    try {
+                        attemptWrite(key, channel, nowNanos);
+                    } catch (Exception e) {
+                        sendFailed = true;
+                        throw e;
+                    }
+
+                    /* cancel any defunct sockets */
+                    if (!key.isValid())
+                        close(channel, CloseMode.GRACEFUL);
+
+                } catch (Exception e) {
+                    String desc = String.format("%s (channelId=%s)", channel.socketDescription(), channel.id());
+                    // Its authentication already failed and was counted, and it keeps the close that was delayed then
+                    boolean closeDelayed = delayedClosingChannels != null && delayedClosingChannels.containsKey(channel.id());
+                    if (e instanceof IOException) {
+                        log.debug("Connection with {} disconnected", desc, e);
+                    } else if (e instanceof AuthenticationException) {
+                        if (closeDelayed) {
+                            log.debug("Ignoring another authentication failure from {} while its close is delayed", desc, e);
+                        } else {
+                            boolean isReauthentication = channel.successfulAuthentications() > 0;
+                            if (isReauthentication)
+                                sensors.failedReauthentication.record();
+                            else
+                                sensors.failedAuthentication.record();
+                            String exceptionMessage = e.getMessage();
+                            if (e instanceof DelayedResponseAuthenticationException)
+                                exceptionMessage = e.getCause().getMessage();
+                            log.info("Failed {}authentication with {} ({})", isReauthentication ? "re-" : "",
+                                desc, exceptionMessage);
+                        }
+                    } else {
+                        log.warn("Unexpected error from {}; closing connection", desc, e);
+                    }
+
+                    if (e instanceof DelayedResponseAuthenticationException) {
+                        if (!closeDelayed)
+                            maybeDelayCloseOnAuthenticationFailure(channel);
+                    } else {
+                        close(channel, sendFailed ? CloseMode.NOTIFY_ONLY : CloseMode.GRACEFUL);
+                    }
+                } finally {
+                    maybeRecordTimePerConnection(channel, channelStartTimeNanos);
                 }
-            } finally {
-                maybeRecordTimePerConnection(channel, channelStartTimeNanos);
+            } catch (Throwable t) {
+                // An Error, or a failure while handling an exception, left the channel in an unknown state:
+                // stop polling it, and close it at the start of the next poll
+                channelsFailedWithError.add(channel);
+                channel.disconnect();
+                throw t;
             }
         }
     }
@@ -679,6 +700,20 @@ public class Selector implements Selectable, AutoCloseable {
                 this.completedSends.add(send);
                 this.sensors.recordCompletedSend(nodeId, send.size(), currentTimeMs);
             }
+        }
+    }
+
+    /**
+     * Keeps polling channels that still have buffered data after an error stopped pollSelectionKeys partway
+     * through them: nothing may arrive on their sockets to select them again. The keys of closed channels are
+     * cancelled and detached, and a channel that failed is closed on the next poll.
+     */
+    private void retainBufferedReadKeys(Set<SelectionKey> keys) {
+        for (SelectionKey key : keys) {
+            KafkaChannel channel = channel(key);
+            if (key.isValid() && channel != null && channel.hasBytesBuffered()
+                    && !explicitlyMutedChannels.contains(channel))
+                keysWithBufferedRead.add(key);
         }
     }
 
@@ -864,6 +899,11 @@ public class Selector implements Selectable, AutoCloseable {
         this.completedReceives.clear();
         this.connected.clear();
         this.disconnected.clear();
+        for (KafkaChannel channel : this.channelsFailedWithError) {
+            if (this.channels.get(channel.id()) == channel)
+                close(channel, CloseMode.NOTIFY_ONLY);
+        }
+        this.channelsFailedWithError.clear();
 
         // Remove closed channels after all their buffered receives have been processed or if a send was requested
         for (Iterator<Map.Entry<String, KafkaChannel>> it = closingChannels.entrySet().iterator(); it.hasNext(); ) {
