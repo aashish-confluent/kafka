@@ -1953,6 +1953,10 @@ public final class KafkaRaftClient<T> implements RaftClient<T> {
             return FetchSnapshotResponse.withTopLevelError(Errors.INVALID_REQUEST);
         }
 
+        if (data.maxBytes() < 0) {
+            return FetchSnapshotResponse.withTopLevelError(Errors.INVALID_REQUEST);
+        }
+
         Optional<FetchSnapshotRequestData.PartitionSnapshot> partitionSnapshotOpt = FetchSnapshotRequest
             .forTopicPartition(data, log.topicPartition());
         if (partitionSnapshotOpt.isEmpty()) {
