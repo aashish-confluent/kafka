@@ -448,14 +448,11 @@ public class SaslServerAuthenticator implements Authenticator {
             ByteBuffer requestBuffer = ByteBuffer.wrap(clientToken);
             RequestHeader header = RequestHeader.parse(requestBuffer);
             ApiKeys apiKey = header.apiKey();
+            if (apiKey != ApiKeys.SASL_AUTHENTICATE)
+                throw new IllegalSaslStateException("Unexpected Kafka request of type " + apiKey + " during SASL authentication.");
             RequestContext requestContext = new RequestContext(header, connectionId, clientAddress(), Optional.of(clientPort()),
                     KafkaPrincipal.ANONYMOUS, listenerName, securityProtocol, ClientInformation.EMPTY, false);
             RequestAndSize requestAndSize = requestContext.parseRequest(requestBuffer);
-            if (apiKey != ApiKeys.SASL_AUTHENTICATE) {
-                IllegalSaslStateException e = new IllegalSaslStateException("Unexpected Kafka request of type " + apiKey + " during SASL authentication.");
-                buildResponseOnAuthenticateFailure(requestContext, requestAndSize.request.getErrorResponse(e));
-                throw e;
-            }
             short version = header.apiVersion();
             if (!apiKey.isVersionEnabled(version, enableUnstableLastVersion)) {
                 UnsupportedVersionException e = new UnsupportedVersionException("Received request for disabled api with key " + apiKey.id + " (" +
