@@ -431,7 +431,7 @@ public final class Utils {
         // Use loadClass here instead of Class.forName because the name we use here may be an alias
         // and not match the name of the class that gets loaded. If that happens, Class.forName can
         // throw an exception.
-        Class<?> loadedClass = contextOrKafkaClassLoader.loadClass(klass);
+        Class<? extends T> loadedClass = contextOrKafkaClassLoader.loadClass(klass).asSubclass(base);
         // Invoke forName here with the true name of the requested class to cause class
         // initialization to take place.
         return Class.forName(loadedClass.getName(), true, contextOrKafkaClassLoader).asSubclass(base);

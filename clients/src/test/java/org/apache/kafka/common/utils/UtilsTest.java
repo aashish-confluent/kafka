@@ -68,6 +68,7 @@ import java.util.Set;
 import java.util.SplittableRandom;
 import java.util.TreeSet;
 import java.util.concurrent.Callable;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
@@ -729,6 +730,24 @@ public class UtilsTest {
             remainingBytes -= bytesRead;
         }
         return expectedBufferContent.toString();
+    }
+
+    @Test
+    public void testLoadClassChecksTypeBeforeInitialization() throws ClassNotFoundException {
+        String className = StaticInitializerClass.class.getName();
+        assertThrows(ClassCastException.class, () -> Utils.loadClass(className, Runnable.class));
+        assertFalse(STATIC_INITIALIZER_RAN.get());
+
+        assertEquals(StaticInitializerClass.class, Utils.loadClass(className, Object.class));
+        assertTrue(STATIC_INITIALIZER_RAN.get());
+    }
+
+    private static final AtomicBoolean STATIC_INITIALIZER_RAN = new AtomicBoolean(false);
+
+    private static class StaticInitializerClass {
+        static {
+            STATIC_INITIALIZER_RAN.set(true);
+        }
     }
 
     private static class TestCloseable implements Closeable {
