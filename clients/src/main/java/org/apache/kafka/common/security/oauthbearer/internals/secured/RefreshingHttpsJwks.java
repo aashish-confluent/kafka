@@ -360,7 +360,12 @@ public final class RefreshingHttpsJwks implements OAuthBearerConfigurable {
 
                 if (nextCheckTime == null || nextCheckTime <= currTime) {
                     // If there's no entry in the missing key ID cache for the incoming key ID,
-                    // or it has expired, schedule a refresh ASAP.
+                    // or it has expired, schedule a refresh ASAP, unless the cache is full of
+                    // key IDs that are still waiting for theirs.
+                    missingKeyIds.values().removeIf(checkTime -> checkTime <= currTime);
+                    if (missingKeyIds.size() >= MISSING_KEY_ID_CACHE_MAX_ENTRIES)
+                        return false;
+
                     nextCheckTime = currTime + MISSING_KEY_ID_CACHE_IN_FLIGHT_MS;
                     missingKeyIds.put(keyId, nextCheckTime);
                     executorService.schedule(this::refresh, 0, TimeUnit.MILLISECONDS);

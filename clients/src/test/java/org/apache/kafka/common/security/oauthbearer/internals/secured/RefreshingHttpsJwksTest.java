@@ -129,6 +129,28 @@ public class RefreshingHttpsJwksTest extends OAuthBearerTest {
     }
 
     /**
+     * Test that key IDs taken from untrusted tokens can't schedule an unbounded number of
+     * expedited refreshes by using a different key ID each time.
+     */
+
+    @Test
+    public void testMaybeExpediteRefreshLimitsDistinctKeyIds() throws Exception {
+        MockTime time = new MockTime();
+        HttpsJwks httpsJwks = spyHttpsJwks();
+
+        try (RefreshingHttpsJwks refreshingHttpsJwks = getRefreshingHttpsJwks(time, httpsJwks)) {
+            refreshingHttpsJwks.init();
+            for (int i = 0; i < 1000; i++)
+                refreshingHttpsJwks.maybeExpediteRefresh("unknown-" + i);
+            verify(httpsJwks, times(17)).refresh();
+            assertFalse(refreshingHttpsJwks.maybeExpediteRefresh("unknown-1000"));
+
+            time.sleep(MISSING_KEY_ID_CACHE_IN_FLIGHT_MS);
+            assertTrue(refreshingHttpsJwks.maybeExpediteRefresh("unknown-1000"));
+        }
+    }
+
+    /**
      * Test that a "long key" will not be looked up because the key ID is too long.
      */
 
