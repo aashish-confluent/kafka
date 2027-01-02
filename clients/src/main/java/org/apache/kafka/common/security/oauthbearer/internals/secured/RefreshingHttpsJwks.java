@@ -65,6 +65,8 @@ public final class RefreshingHttpsJwks implements OAuthBearerConfigurable {
 
     static final long MISSING_KEY_ID_CACHE_IN_FLIGHT_MS = 60000;
 
+    static final long EXPEDITED_REFRESH_MIN_INTERVAL_MS = 5000;
+
     static final int MISSING_KEY_ID_MAX_KEY_LENGTH = 1000;
 
     private static final int SHUTDOWN_TIMEOUT = 10;
@@ -98,12 +100,14 @@ public final class RefreshingHttpsJwks implements OAuthBearerConfigurable {
     private final long refreshRetryBackoffMaxMs;
 
     /**
-     * Protects {@link #missingKeyIds} and {@link #jsonWebKeys}.
+     * Protects {@link #missingKeyIds}, {@link #nextExpeditedRefreshTime}, and {@link #jsonWebKeys}.
      */
 
     private final ReadWriteLock refreshLock = new ReentrantReadWriteLock();
 
     private final Map<String, Long> missingKeyIds;
+
+    private long nextExpeditedRefreshTime;
 
     /**
      * Flag to prevent concurrent refresh invocations.
@@ -326,6 +330,8 @@ public final class RefreshingHttpsJwks implements OAuthBearerConfigurable {
      *     <li>The given <code>keyId</code> parameter is &lte; the
      *     {@link #MISSING_KEY_ID_MAX_KEY_LENGTH}</li>
      *     <li>The key isn't in the process of being expedited already</li>
+     *     <li>No refresh is running, and none was expedited for any key in the last
+     *     {@link #EXPEDITED_REFRESH_MIN_INTERVAL_MS} milliseconds</li>
      * </ul>
      *
      * <p>
@@ -358,14 +364,13 @@ public final class RefreshingHttpsJwks implements OAuthBearerConfigurable {
                 long currTime = time.milliseconds();
                 log.debug("For key ID {}, nextCheckTime: {}, currTime: {}", keyId, nextCheckTime, currTime);
 
+                if (refreshInProgressFlag.get() || currTime < nextExpeditedRefreshTime)
+                    return false;
+
                 if (nextCheckTime == null || nextCheckTime <= currTime) {
                     // If there's no entry in the missing key ID cache for the incoming key ID,
-                    // or it has expired, schedule a refresh ASAP, unless the cache is full of
-                    // key IDs that are still waiting for theirs.
-                    missingKeyIds.values().removeIf(checkTime -> checkTime <= currTime);
-                    if (missingKeyIds.size() >= MISSING_KEY_ID_CACHE_MAX_ENTRIES)
-                        return false;
-
+                    // or it has expired, schedule a refresh ASAP.
+                    nextExpeditedRefreshTime = currTime + EXPEDITED_REFRESH_MIN_INTERVAL_MS;
                     nextCheckTime = currTime + MISSING_KEY_ID_CACHE_IN_FLIGHT_MS;
                     missingKeyIds.put(keyId, nextCheckTime);
                     executorService.schedule(this::refresh, 0, TimeUnit.MILLISECONDS);

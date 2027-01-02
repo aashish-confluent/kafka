@@ -40,7 +40,9 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
+import static org.apache.kafka.common.security.oauthbearer.internals.secured.RefreshingHttpsJwks.EXPEDITED_REFRESH_MIN_INTERVAL_MS;
 import static org.apache.kafka.common.security.oauthbearer.internals.secured.RefreshingHttpsJwks.MISSING_KEY_ID_CACHE_IN_FLIGHT_MS;
 import static org.apache.kafka.common.security.oauthbearer.internals.secured.RefreshingHttpsJwks.MISSING_KEY_ID_MAX_KEY_LENGTH;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -128,25 +130,62 @@ public class RefreshingHttpsJwksTest extends OAuthBearerTest {
         assertMaybeExpediteRefreshWithDelay(MISSING_KEY_ID_CACHE_IN_FLIGHT_MS + 1, true);
     }
 
-    /**
-     * Test that key IDs taken from untrusted tokens can't schedule an unbounded number of
-     * expedited refreshes by using a different key ID each time.
-     */
-
     @Test
-    public void testMaybeExpediteRefreshLimitsDistinctKeyIds() throws Exception {
+    public void testExpeditedRefreshesAreLimitedAcrossKeyIds() throws Exception {
         MockTime time = new MockTime();
         HttpsJwks httpsJwks = spyHttpsJwks();
 
         try (RefreshingHttpsJwks refreshingHttpsJwks = getRefreshingHttpsJwks(time, httpsJwks)) {
             refreshingHttpsJwks.init();
-            for (int i = 0; i < 1000; i++)
-                refreshingHttpsJwks.maybeExpediteRefresh("unknown-" + i);
-            verify(httpsJwks, times(17)).refresh();
-            assertFalse(refreshingHttpsJwks.maybeExpediteRefresh("unknown-1000"));
+            assertTrue(refreshingHttpsJwks.maybeExpediteRefresh("unknown-0"));
+            for (int i = 1; i <= 100; i++)
+                assertFalse(refreshingHttpsJwks.maybeExpediteRefresh("unknown-" + i));
+            verify(httpsJwks, times(2)).refresh();
 
-            time.sleep(MISSING_KEY_ID_CACHE_IN_FLIGHT_MS);
-            assertTrue(refreshingHttpsJwks.maybeExpediteRefresh("unknown-1000"));
+            time.sleep(EXPEDITED_REFRESH_MIN_INTERVAL_MS - 1);
+            assertFalse(refreshingHttpsJwks.maybeExpediteRefresh("unknown-1"));
+            time.sleep(1);
+            assertTrue(refreshingHttpsJwks.maybeExpediteRefresh("unknown-1"));
+        }
+    }
+
+    @Test
+    public void testExpeditedRefreshesAreLimitedForKeyIdInJwks() throws Exception {
+        MockTime time = new MockTime();
+        HttpsJwks httpsJwks = Mockito.mock(HttpsJwks.class);
+        Mockito.when(httpsJwks.getJsonWebKeys()).thenReturn(Collections.singletonList(createEcJwk()));
+
+        try (RefreshingHttpsJwks refreshingHttpsJwks = getRefreshingHttpsJwks(time, httpsJwks)) {
+            refreshingHttpsJwks.init();
+            assertTrue(refreshingHttpsJwks.maybeExpediteRefresh("key-1"));
+            assertFalse(refreshingHttpsJwks.maybeExpediteRefresh("key-1"));
+            verify(httpsJwks, times(1)).refresh();
+
+            time.sleep(EXPEDITED_REFRESH_MIN_INTERVAL_MS - 1);
+            assertFalse(refreshingHttpsJwks.maybeExpediteRefresh("key-1"));
+            time.sleep(1);
+            assertTrue(refreshingHttpsJwks.maybeExpediteRefresh("key-1"));
+        }
+    }
+
+    @Test
+    public void testExpeditedRefreshIsNotScheduledWhileRefreshing() throws Exception {
+        MockTime time = new MockTime();
+        HttpsJwks httpsJwks = Mockito.mock(HttpsJwks.class);
+        Mockito.when(httpsJwks.getJsonWebKeys()).thenReturn(Collections.emptyList());
+        AtomicBoolean scheduledWhileRefreshing = new AtomicBoolean(true);
+
+        try (RefreshingHttpsJwks refreshingHttpsJwks = getRefreshingHttpsJwks(time, httpsJwks)) {
+            refreshingHttpsJwks.init();
+            Mockito.doAnswer(invocation -> {
+                time.sleep(EXPEDITED_REFRESH_MIN_INTERVAL_MS);
+                scheduledWhileRefreshing.set(refreshingHttpsJwks.maybeExpediteRefresh("unknown-1"));
+                return null;
+            }).when(httpsJwks).refresh();
+
+            assertTrue(refreshingHttpsJwks.maybeExpediteRefresh("unknown-0"));
+            assertFalse(scheduledWhileRefreshing.get());
+            assertTrue(refreshingHttpsJwks.maybeExpediteRefresh("unknown-1"));
         }
     }
 
